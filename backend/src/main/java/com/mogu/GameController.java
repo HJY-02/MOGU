@@ -1,0 +1,22 @@
+package com.mogu;
+import java.util.*;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.*;
+@RestController @RequestMapping("/api")
+public class GameController {
+ private final GameService games; private final EventSocket events;
+ GameController(GameService games,EventSocket events){this.games=games;this.events=events;}
+ record Submission(@Min(1) int round,@NotNull Rules.Move move){}
+ @PostMapping("/queue") Object join(@AuthenticationPrincipal Jwt jwt){var state=games.join(jwt.getSubject());events.changed();return state;}
+ @DeleteMapping("/queue") void cancel(@AuthenticationPrincipal Jwt jwt){games.cancel(jwt.getSubject());}
+ @GetMapping("/games/current") Object current(@AuthenticationPrincipal Jwt jwt){return games.state(jwt.getSubject());}
+ @PostMapping("/survival") Object survival(@AuthenticationPrincipal Jwt jwt){return games.survival(jwt.getSubject());}
+ @GetMapping("/games/{id}") Object get(@AuthenticationPrincipal Jwt jwt,@PathVariable String id){return games.get(jwt.getSubject(),id);}
+ @PostMapping("/games/{id}/moves") Object move(@AuthenticationPrincipal Jwt jwt,@PathVariable String id,@Valid @RequestBody Submission s){var state=games.move(jwt.getSubject(),id,s.round(),s.move());events.changed();return state;}
+ @PostMapping("/games/{id}/leave") Object leave(@AuthenticationPrincipal Jwt jwt,@PathVariable String id){var state=games.leave(jwt.getSubject(),id);events.changed();return state;}
+ @GetMapping("/rankings") Object ranking(@RequestParam(defaultValue="PVP") String mode){return games.ranking(mode);}
+ @GetMapping("/me") Object me(@AuthenticationPrincipal Jwt jwt){return games.profile(jwt.getSubject());}
+}
