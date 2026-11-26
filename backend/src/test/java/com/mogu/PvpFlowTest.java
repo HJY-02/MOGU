@@ -346,6 +346,13 @@ class PvpFlowTest {
   if(rank<=entries.size())assertThat(entries.get(rank-1)).containsEntry("mine",true);
  }
 
+ // --- demo login lifetime ---
+ @Test void loginTokensLastSevenDaysForTheDemo()throws Exception{
+  String email="t-"+UUID.randomUUID()+"@test.mogu";
+  var res=mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON).content("{\"email\":\""+email+"\",\"password\":\"password1\",\"nickname\":\"tester\"}")).andReturn();
+  assertThat(((Number)read(body(res),"$.expiresIn")).longValue()).isEqualTo(Duration.ofDays(7).toSeconds());
+ }
+
  // --- helpers ---
  Player register()throws Exception{
   String email="t-"+UUID.randomUUID()+"@test.mogu";

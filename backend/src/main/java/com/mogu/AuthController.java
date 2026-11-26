@@ -1,9 +1,11 @@
 package com.mogu;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.dao.DuplicateKeyException;
@@ -15,8 +17,12 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController @RequestMapping("/api/auth")
 public class AuthController {
- private final JdbcTemplate db; private final BCryptPasswordEncoder passwords; private final JwtEncoder encoder;
- AuthController(JdbcTemplate db, BCryptPasswordEncoder passwords, JwtEncoder encoder){this.db=db;this.passwords=passwords;this.encoder=encoder;}
+ private final JdbcTemplate db; private final BCryptPasswordEncoder passwords; private final JwtEncoder encoder; private final Duration tokenTtl;
+ // Demo default is 7 days (docs/DECISIONS.md); a refresh token is required before any store release.
+ AuthController(JdbcTemplate db, BCryptPasswordEncoder passwords, JwtEncoder encoder, @Value("${mogu.token-ttl}") Duration tokenTtl){
+  if(tokenTtl.isNegative()||tokenTtl.isZero()||tokenTtl.compareTo(Duration.ofDays(30))>0) throw new IllegalArgumentException("mogu.token-ttl must be between 1 second and 30 days");
+  this.db=db;this.passwords=passwords;this.encoder=encoder;this.tokenTtl=tokenTtl;
+ }
  record Credentials(@NotBlank @Email @Size(max=254) String email,@NotBlank @Size(min=8,max=16) String password,String nickname){}
  record PasswordResetRequest(@NotBlank @Email @Size(max=254) String email){}
  @PostMapping("/register") Map<String,Object> register(@Valid @RequestBody Credentials c){
@@ -36,8 +42,8 @@ public class AuthController {
   return Map.of("message","재설정 안내를 요청했어요.");
  }
  Map<String,Object> token(String id,String nickname){
-  var now=Instant.now(); var claims=JwtClaimsSet.builder().issuer("mogu-local").subject(id).issuedAt(now).expiresAt(now.plusSeconds(3600)).build();
+  var now=Instant.now(); var claims=JwtClaimsSet.builder().issuer("mogu-local").subject(id).issuedAt(now).expiresAt(now.plus(tokenTtl)).build();
   var jwt=encoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(),claims)).getTokenValue();
-  return Map.of("accessToken",jwt,"nickname",nickname,"expiresIn",3600,"userId",id);
+  return Map.of("accessToken",jwt,"nickname",nickname,"expiresIn",tokenTtl.toSeconds(),"userId",id);
  }
 }
