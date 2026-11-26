@@ -1,60 +1,94 @@
 # 모구 (Mogu)
 
-귀엽고 살짝 멍한 문어 모구와 즐기는 Android 가위바위보 앱.
+코랄색 문어 모구와 함께 가위바위보를 즐기는 Android 앱입니다. 지금 목표는 두 계정이 실제로 PVP를 하고 결과를 검증할 수 있는 **Android 데모 APK**입니다.
+
+## 현재 상태
+
+| 단계 | 내용 | 상태 |
+| --- | --- | --- |
+| 0 | 개발 기반 (Git, CI, 기준 검사) | 완료 · [보고서](docs/STAGE0.md) |
+| 1 | 게임 규칙과 API 검증 | 완료 · [보고서](docs/STAGE1.md) |
+| 2 | 끊김과 복구 | 완료 · [보고서](docs/STAGE2.md) |
+| 3 | 기록과 앱 흐름 | 완료 · [보고서](docs/STAGE3.md) |
+| 4 | 두 기기 Android 데모 | 예정 |
+| 5 | 운영 방식과 Firebase 판단 | 예정 |
+
+단계별 범위는 [docs/PLAN.md](docs/PLAN.md), 제품 규칙의 기준은 [docs/DECISIONS.md](docs/DECISIONS.md)입니다. 작업 규칙은 [AGENTS.md](AGENTS.md)를 따릅니다.
 
 ## 구성
 
-- `mobile/`: Flutter Android 앱. 홈, 연습, PVP, 서바이벌, 랭킹, 내 기록, 자체/카카오 로그인.
-- `backend/`: Spring Boot 4.1.1 / Java 25. JWT, 서버 판정, PostgreSQL 저장, WebSocket 동기화 알림.
+- `mobile/`: Flutter Android 앱. 홈, 연습, 실시간 PVP, 서바이벌, 랭킹, 내 기록, 설정, 자체/카카오 로그인.
+- `backend/`: Spring Boot 4.1.1 / Java 25. JWT 인증, 서버 판정, PostgreSQL 저장, WebSocket 동기화 알림.
 - `compose.yaml`: localhost에만 노출되는 PostgreSQL 17.
-- `.tools/`: 이 PC에 내려받은 Flutter 및 PostgreSQL 도구. Git 제외.
-- `.local/`, `.env`: 실행 데이터, 로그, 생성된 로컬 비밀값. Git 제외.
+- `scripts/start-local.ps1`: DB와 서버를 한 번에 띄우는 로컬 실행 스크립트.
+- Git 제외: `.tools/`(이 PC의 Flutter·PostgreSQL·Maven 저장소), `.local/`(DB 데이터·로그), `.env`(로컬 비밀값).
+
+## 게임 규칙 요약
+
+- **PVP:** 두 계정이 매칭되면 시작합니다. 정규 최대 5라운드이고 3승하면 조기 종료합니다. 5라운드 뒤 동점이면 첫 비무승부까지 서든데스로 이어집니다. 상대 패는 두 사람이 모두 낸 뒤에만 공개되고, 낸 패는 바꿀 수 없습니다.
+- **제한 시간:** 라운드마다 30초입니다. 한 명만 내면 안 낸 사람이 기권패하고, 둘 다 안 내면 무효입니다. 앱 연결이 끊긴 것만으로는 바로 지지 않습니다.
+- **서바이벌:** 서버 봇에게 질 때까지 도전합니다. 지기 전까지의 승리와 무승부가 기록되며, 30초 제한도 적용됩니다. 도중에 나가면 기록하지 않습니다.
+- **연습:** 앱 안의 오프라인 봇이며 공식 기록에 남지 않습니다.
+- **랭킹:** PVP는 10경기 이상부터 승률순입니다. 서바이벌은 생존 라운드, 승리 수, 먼저 세운 기록 순입니다. 상위 50명과 함께 내 순위를 보여 줍니다.
+
+공식 경기의 매칭, 판정, 전적은 모두 서버가 결정합니다.
 
 ## 로컬 실행
 
-PowerShell 7 및 Java 25가 필요합니다. 아래 명령은 프로젝트 루트에서 실행합니다.
+PowerShell 7, Java 25, Android SDK가 필요합니다. 프로젝트 루트(`C:\RPS`)에서 실행합니다.
 
 ```powershell
-# Docker Desktop이 정상 실행되는 환경
-.\scripts\start-local.ps1
-
-# 이 PC에서는 Docker 초기화 오류 때문에 독립 PostgreSQL을 사용
+# 이 PC (Docker Desktop 오류로 독립 PostgreSQL 사용)
 .\scripts\start-local.ps1 -Portable -Background
 
-# Android 에뮬레이터를 실행한 후
+# Docker Desktop이 정상인 환경
+.\scripts\start-local.ps1
+
+# 서버 상태 확인
+Invoke-RestMethod http://127.0.0.1:8080/actuator/health
+
+# Android 에뮬레이터를 켠 뒤 앱 실행 (기본 API 주소 10.0.2.2:8080)
 cd mobile
 ..\.tools\flutter\bin\flutter.bat run
 ```
 
-앱의 기본 API 주소는 Android 에뮬레이터에서 PC를 가리키는 `http://10.0.2.2:8080`입니다. 실제 기기를 USB로 연결하면 `adb reverse tcp:8080 tcp:8080` 후 `--dart-define=API_URL=http://127.0.0.1:8080`으로 실행합니다. 서버는 `127.0.0.1`에 바인딩되어 외부에 공개되지 않습니다. HTTP는 debug manifest에서만 허용합니다.
+실제 휴대폰은 USB로 연결한 뒤 `adb reverse tcp:8080 tcp:8080`을 설정하고 `--dart-define=API_URL=http://127.0.0.1:8080`으로 실행합니다. USB를 다시 연결하면 reverse 설정도 다시 해야 합니다. 서버는 `127.0.0.1`에만 바인딩되어 외부에 공개되지 않습니다. 독립 PostgreSQL은 포트 `54329`, 데이터는 `.local/pgdata`에 있으며 Docker DB와 동시에 띄우지 않습니다.
 
-개발 서버는 `http://127.0.0.1:8080/actuator/health`에서 확인합니다. 독립 PostgreSQL 데이터는 `.local/pgdata`, 포트는 `54329`입니다. Docker와 독립 PostgreSQL을 동시에 실행하지 마세요.
+선택 설정 (`--dart-define`):
+- `KAKAO_NATIVE_APP_KEY`: 카카오 로그인 활성화. 서버 `.env`에도 `KAKAO_APP_ID`가 필요합니다.
+- `SUPPORT_EMAIL`: 설정 화면의 문의 주소. 없으면 "문의 창구를 준비하고 있어요."로 표시합니다.
 
-## 로그인
+`.env` 값은 출력하거나 Git에 올리지 않습니다.
 
-자체 회원가입은 이메일, 비밀번호(8~16자), 닉네임으로 진행합니다. 비밀번호는 BCrypt 해시, 토큰은 Android 보안 저장소에 저장합니다. 현재 액세스 토큰 유효기간은 1시간이며 만료 후 재로그인합니다.
-
-카카오 로그인은 기본 비활성화입니다. Kakao Developers 앱에서 Android 패키지 `com.mogu.mogu`와 개발 키 해시를 등록하고 카카오 로그인을 활성화해야 합니다. 서버 `.env`에 `KAKAO_APP_ID`를 추가하고 Flutter 실행 시 `--dart-define=KAKAO_NATIVE_APP_KEY=...`를 전달합니다. Android 리다이렉트 스킴도 같은 네이티브 앱 키로 설정해야 합니다. 카카오 토큰은 서버에서 앱 ID까지 검증합니다. 이메일 일치만으로 자체 계정과 자동 연결하지 않습니다.
-
-## 게임
-
-연습은 오프라인 랜덤 봇이며 저장하지 않습니다. 공식 게임은 로그인과 로컬 서버가 필요합니다. PVP는 두 계정이 각각 매칭에 진입해야 시작합니다. 서버가 양측 선택을 모아 결과를 확정하고 WebSocket 알림 후 앱이 자신의 상태를 갱신합니다. 연결 끊김에도 1초 간격으로 복구를 시도합니다.
-
-서바이벌은 서버 랜덤 봇에게 패배할 때 승+무 기록을 저장합니다. 도중에 포기한 기록은 저장하지 않습니다. 랭킹에는 가짜 데이터를 넣지 않으며, PVP는 최소 10경기 이후 노출됩니다. AI 문장 리포트는 보류하고 실제 선택 비율만 보여줍니다.
-
-## 현재 개발 범위와 남은 작업
-
-로컬 프로토타입입니다. 매칭과 진행 중 라운드는 서버 메모리에 있으며 재시작 시 소실됩니다. 다중 서버 지원, 운영용 요청 제한, 실제 이메일 발송 기반의 비밀번호 재설정, refresh token 회전, 앱 종료 후 진행 매치 자동 복구, 앱스토어 서명은 후속 단계입니다. 카카오 실계정 테스트는 개발자 앱 설정이 필요합니다. 배포나 유료 리소스 생성은 하지 않습니다.
-
-## 검증 명령
+## 검사
 
 ```powershell
+# Flutter: 분석, 위젯 테스트, debug APK
 cd mobile
 ..\.tools\flutter\bin\flutter.bat analyze
 ..\.tools\flutter\bin\flutter.bat test
 ..\.tools\flutter\bin\flutter.bat build apk --debug
+
+# 백엔드 규칙 테스트 (DB 불필요)
 cd ..\backend
 .\mvnw.cmd "-Dmaven.repo.local=C:\RPS\.tools\m2" "-Dtest=RulesTest" test
 ```
 
-서버 전체 컨텍스트 테스트는 `.env`의 변수를 프로세스 환경에 로드하고 PostgreSQL 실행 후 진행합니다. [게임 결정 사항](docs/DECISIONS.md)도 참고하세요.
+백엔드 **전체** 테스트(두 계정 PVP 흐름 포함)는 PostgreSQL이 필요합니다. 개발 DB 랭킹이 오염되지 않도록 테스트 전용 DB `mogu_test`를 씁니다. `.env`를 현재 PowerShell 프로세스에만 불러온 뒤 실행합니다.
+
+```powershell
+$env:DB_URL = 'jdbc:postgresql://localhost:54329/mogu_test'
+cd backend; .\mvnw.cmd "-Dmaven.repo.local=C:\RPS\.tools\m2" test
+```
+
+`mogu_test`는 처음 한 번 `createdb -h 127.0.0.1 -p 54329 -U mogu mogu_test`로 만듭니다. GitHub Actions CI는 push할 때마다 임시 PostgreSQL로 같은 검사를 실행합니다.
+
+## 브랜치
+
+- `main`: 데모처럼 검증을 마친 버전만 올립니다. 병합하려면 별도 승인이 필요합니다.
+- `develop`: 기본 브랜치입니다. 단계가 끝나고 CI를 통과하면 병합합니다.
+- `feature/stage-N-...`: 단계별 작업 브랜치이며 `develop`에서 분기합니다.
+
+## 아직 없는 것
+
+카카오 실계정 로그인 검증, 실제 이메일 비밀번호 재설정, refresh token(액세스 토큰 1시간), 외부 서버 운영, Play 스토어 서명과 출시, AI 패턴 리포트는 아직 없습니다. 진행 중인 경기는 서버 메모리에 있어 서버를 재시작하면 사라집니다(완료된 기록은 DB에 남음).

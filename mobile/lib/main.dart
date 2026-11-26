@@ -83,6 +83,54 @@ class HomeShell extends StatefulWidget {
 
 class _HomeState extends State<HomeShell> {
   int tab = 0;
+  Map<String, dynamic>? ongoing;
+  bool? seenLoggedIn;
+  int ongoingCheck = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.api.addListener(onAuthChanged);
+    onAuthChanged();
+  }
+
+  @override
+  void dispose() {
+    widget.api.removeListener(onAuthChanged);
+    super.dispose();
+  }
+
+  void onAuthChanged() {
+    if (widget.api.loggedIn == seenLoggedIn) return;
+    seenLoggedIn = widget.api.loggedIn;
+    checkOngoing();
+  }
+
+  /// Offers to resume a game that is still running on the server, e.g. after the app was closed.
+  Future<void> checkOngoing() async {
+    // Each check gets a number; a reply that arrives after a newer check (or a login change) is dropped.
+    final check = ++ongoingCheck;
+    bool stale() => !mounted || check != ongoingCheck;
+    if (!widget.api.loggedIn) {
+      if (mounted) setState(() => ongoing = null);
+      return;
+    }
+    try {
+      final current = await widget.api.call('/games/current');
+      if (stale()) return;
+      setState(
+        () => ongoing = current['status'] == 'PLAYING'
+            ? Map<String, dynamic>.from(current)
+            : null,
+      );
+    } catch (e) {
+      // The banner is a shortcut only (the mode buttons still resume the game), so a failure hides it,
+      // is logged for debugging, and is retried whenever the home tab is shown again.
+      debugPrint('Ongoing game check failed: ${e.runtimeType}');
+      if (!stale()) setState(() => ongoing = null);
+    }
+  }
+
   Future<void> play(String mode) async {
     if (mode != 'PRACTICE' && !widget.api.loggedIn) {
       await Navigator.push(
@@ -96,6 +144,7 @@ class _HomeState extends State<HomeShell> {
       MaterialPageRoute(builder: (_) => GameScreen(widget.api, mode)),
     );
     if (mounted) setState(() {});
+    await checkOngoing();
   }
 
   @override
@@ -118,7 +167,10 @@ class _HomeState extends State<HomeShell> {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: tab,
-        onDestinationSelected: (value) => setState(() => tab = value),
+        onDestinationSelected: (value) {
+          setState(() => tab = value);
+          if (value == 0) checkOngoing();
+        },
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.home_outlined),
@@ -171,6 +223,10 @@ class _HomeState extends State<HomeShell> {
           ),
         ],
       ),
+      if (ongoing != null) ...[
+        const SizedBox(height: 12),
+        resumeBanner(ongoing!),
+      ],
       const SizedBox(height: 24),
       const Text(
         '생각은 짧게,\n승부는 즐겁게.',
@@ -216,6 +272,44 @@ class _HomeState extends State<HomeShell> {
       ),
     ],
   );
+  Widget resumeBanner(Map<String, dynamic> game) {
+    final pvp = game['mode'] == 'PVP';
+    return Material(
+      color: const Color(0xFFFFF1EE),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => play(pvp ? 'PVP' : 'SURVIVAL'),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              const Icon(Icons.play_circle_fill_rounded, color: fiesta),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      pvp ? '진행 중인 PVP 경기가 있어요' : '진행 중인 서바이벌이 있어요',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      '눌러서 이어하기 · 제한 시간이 지나면 자동으로 끝나요',
+                      style: TextStyle(color: muted, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded, color: fiesta),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget modeTile(
     String title,
     String subtitle,

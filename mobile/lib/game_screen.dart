@@ -524,16 +524,18 @@ class _GameState extends State<GameScreen> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceAround,
                           children: [
-                            _score('승리', '$wins'),
+                            _score(widget.mode == 'PVP' ? '나' : '승리', '$wins'),
                             _score('무승부', '$draws'),
                             _score(
                               local
                                   ? '플레이'
                                   : widget.mode == 'SURVIVAL'
                                   ? '점수'
-                                  : '라운드',
-                              local || widget.mode == 'PVP'
+                                  : '상대',
+                              local
                                   ? '${history.length}'
+                                  : widget.mode == 'PVP'
+                                  ? '${game?['losses'] ?? 0}'
                                   : '$score',
                             ),
                           ],

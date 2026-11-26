@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'api.dart';
 import 'auth_screen.dart';
 import 'design.dart';
+import 'settings_screen.dart';
 
 class RecordsScreen extends StatefulWidget {
   final Api api;
@@ -48,9 +49,27 @@ class _RecordsState extends State<RecordsScreen> {
     child: ListView(
       padding: const EdgeInsets.all(24),
       children: [
-        Text(
-          widget.ranking ? '랭킹' : '내 기록',
-          style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                widget.ranking ? '랭킹' : '내 기록',
+                style: const TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            if (!widget.ranking)
+              IconButton(
+                tooltip: '설정',
+                icon: const Icon(Icons.settings_outlined),
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => SettingsScreen(widget.api)),
+                ),
+              ),
+          ],
         ),
         const SizedBox(height: 8),
         Text(
@@ -111,75 +130,143 @@ class _RecordsState extends State<RecordsScreen> {
       ],
     ),
   );
-  List<Widget> ranking() => [
-    if ((data as List).isEmpty) ...[
-      const Center(child: Mogu(size: 170)),
-      const Text(
-        '첫 번째 랭커를 기다리고 있어요.',
-        textAlign: TextAlign.center,
-        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+  List<Widget> ranking() {
+    final pvp = mode == 'PVP';
+    final entries = (data['entries'] as List?) ?? const [];
+    final limit = data['limit'] ?? 50;
+    return [
+      Text(
+        pvp
+            ? '${data['minGames'] ?? 10}경기 이상 참여하면 승률 순으로 표시해요. 승률이 같으면 승리가 많은 순이에요.'
+            : '오래 살아남은 순이에요. 같은 라운드면 승리가 많은 기록, 그다음 먼저 세운 기록이 앞서요. (승리 2점 · 무승부 1점)',
+        style: const TextStyle(color: muted, fontSize: 12, height: 1.5),
       ),
-    ] else
-      ...List.generate(data.length, (i) {
-        final r = data[i];
-        return Container(
-          padding: const EdgeInsets.symmetric(vertical: 18),
-          decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: paper)),
-          ),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 36,
-                child: Text(
-                  '${i + 1}',
-                  style: TextStyle(
-                    fontSize: 23,
-                    fontWeight: FontWeight.w900,
-                    color: i == 0 ? fiesta : muted,
+      const SizedBox(height: 16),
+      myStanding(pvp),
+      const SizedBox(height: 8),
+      if (entries.isEmpty) ...[
+        const Center(child: Mogu(size: 170)),
+        const Text(
+          '첫 번째 랭커를 기다리고 있어요.',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+        ),
+      ] else
+        ...entries.map((r) => rankRow(r, pvp)),
+      if (entries.length >= limit) ...[
+        const SizedBox(height: 16),
+        Text(
+          '상위 $limit명까지 보여줘요.',
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: muted, fontSize: 12),
+        ),
+      ],
+    ];
+  }
+
+  /// The caller's own place, shown even when it is outside the top list or not ranked yet.
+  Widget myStanding(bool pvp) {
+    final me = data['me'];
+    final String title;
+    final String detail;
+    if (me != null) {
+      title = '내 순위 ${me['rank']}위';
+      detail = pvp
+          ? '${me['games']}경기 · ${me['wins']}승 · 승률 ${me['rate']}%'
+          : '${me['rounds']}라운드 생존 · ${me['wins']}승 ${me['draws']}무 · ${me['score']}점';
+    } else if (pvp) {
+      final games = data['myGames'] ?? 0;
+      final left = (data['minGames'] ?? 10) - games;
+      title = '$left경기 더 하면 랭킹에 올라요';
+      detail = '지금까지 PVP $games경기';
+    } else {
+      title = '아직 순위가 없어요';
+      detail = '서바이벌에 도전하면 내 최고 기록으로 순위가 생겨요.';
+    }
+    return Panel(
+      child: Row(
+        children: [
+          const Icon(Icons.person_pin_circle_outlined, color: fiesta),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 16,
                   ),
                 ),
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      r['nickname'],
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 16,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      mode == 'PVP'
-                          ? '${r['games']}경기 · ${r['wins']}승'
-                          : '${r['wins']}승 ${r['draws']}무 · ${r['score']}점',
-                      style: const TextStyle(color: muted, fontSize: 12),
-                    ),
-                  ],
+                const SizedBox(height: 4),
+                Text(
+                  detail,
+                  style: const TextStyle(color: muted, fontSize: 12),
                 ),
-              ),
-              Text(
-                mode == 'PVP' ? '${r['rate']}%' : '${r['rounds']}R',
-                style: const TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
-        );
-      }),
-    const SizedBox(height: 24),
-    Text(
-      mode == 'PVP'
-          ? '10경기 이상 참여하면 승률 순으로 표시해요.'
-          : '승리 2점, 무승부 1점. 같은 라운드면 점수가 높은 기록이 앞서요.',
-      style: const TextStyle(color: muted, fontSize: 12),
-    ),
-  ];
+        ],
+      ),
+    );
+  }
+
+  Widget rankRow(dynamic r, bool pvp) {
+    final rank = r['rank'];
+    final mine = r['mine'] == true;
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 8),
+      decoration: BoxDecoration(
+        color: mine ? const Color(0xFFFFF1EE) : null,
+        border: const Border(bottom: BorderSide(color: paper)),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 40,
+            child: Text(
+              '$rank',
+              style: TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.w900,
+                color: rank == 1 ? fiesta : muted,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  mine ? '${r['nickname']} (나)' : '${r['nickname']}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 16,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  pvp
+                      ? '${r['games']}경기 · ${r['wins']}승'
+                      : '${r['wins']}승 ${r['draws']}무 · ${r['score']}점',
+                  style: const TextStyle(color: muted, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            pvp ? '${r['rate']}%' : '${r['rounds']}R',
+            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+          ),
+        ],
+      ),
+    );
+  }
+
   List<Widget> profile() {
     final dist = data['distribution'];
     final total = moveCodes.fold<int>(0, (sum, c) => sum + (dist[c] as int));
@@ -195,7 +282,7 @@ class _RecordsState extends State<RecordsScreen> {
                   ? '—'
                   : '${(data['wins'] / data['games'] * 100).toStringAsFixed(1)}%',
             ),
-            metric('생존 최고', '${data['best']}R/${data['bestScore']}점'),
+            metric('생존 최고', bestSurvival()),
             metric('PVP 경기', '${data['games']}'),
           ],
         ),
@@ -262,12 +349,13 @@ class _RecordsState extends State<RecordsScreen> {
           ],
         ),
       ),
-      const SizedBox(height: 24),
-      TextButton(
-        onPressed: () => widget.api.logout(),
-        child: const Text('로그아웃'),
-      ),
     ];
+  }
+
+  /// Rounds and score of one real survival game (the best by ranking order).
+  String bestSurvival() {
+    final best = data['bestSurvival'];
+    return best == null ? '—' : '${best['rounds']}R · ${best['score']}점';
   }
 
   Widget metric(String label, String value) => Expanded(

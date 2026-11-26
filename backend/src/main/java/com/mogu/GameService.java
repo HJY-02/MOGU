@@ -8,6 +8,7 @@ import java.util.*;
 import org.springframework.stereotype.Service;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
@@ -19,7 +20,7 @@ public class GameService {
  static final Duration QUEUE_STALE=Duration.ofSeconds(15);
  /** Finished games stay readable this long so both players can load the final result. */
  static final Duration FINISHED_RETENTION=Duration.ofMinutes(10);
- private final JdbcTemplate db; private final TransactionTemplate tx; private final Clock clock; private final SecureRandom random=new SecureRandom();
+ private final JdbcTemplate db; private final TransactionTemplate tx,readSnapshot; private final Clock clock; private final SecureRandom random=new SecureRandom();
  private final Map<String,Match> games=new HashMap<>(); private final Map<String,String> active=new HashMap<>();
  private final LinkedHashMap<String,Instant> queue=new LinkedHashMap<>(); // user -> last poll, in arrival order
  static final class Match {
@@ -28,7 +29,11 @@ public class GameService {
   Map<String,Rules.Move> pending=new HashMap<>(); List<Map<String,Object>> rounds=new ArrayList<>();
   Match(String mode,String a,String b){this.mode=mode;this.a=a;this.b=b;}
  }
- GameService(JdbcTemplate db,TransactionTemplate tx,Clock clock){this.db=db;this.tx=tx;this.clock=clock;}
+ GameService(JdbcTemplate db,TransactionTemplate tx,Clock clock){
+  this.db=db;this.tx=tx;this.clock=clock;
+  // Read-only snapshot so the ranking list, my row and my game count all see the same committed results.
+  readSnapshot=new TransactionTemplate(tx.getTransactionManager());readSnapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);readSnapshot.setReadOnly(true);
+ }
  private Instant now(){return clock.instant();}
  private ResponseStatusException bad(String message){return new ResponseStatusException(HttpStatus.CONFLICT,message);}
  public synchronized Map<String,Object> join(String user){
@@ -100,17 +105,35 @@ public class GameService {
   boolean first=m.a.equals(user);String moves=String.join(",",m.rounds.stream().map(r->(String)r.get(first?"a":"b")).toList());
   db.update("INSERT INTO game_results(id,player_id,mode,outcome,wins,draws,rounds,moves) VALUES(?,?,?,?,?,?,?,?)",UUID.nameUUIDFromBytes((m.id+user).getBytes(java.nio.charset.StandardCharsets.UTF_8)),UUID.fromString(user),m.mode,winner.equals(user)?"WIN":"LOSS",first?m.wa:m.wb,m.draws,m.mode.equals("SURVIVAL")?m.wa+m.draws:m.rounds.size(),moves);
  }
- public List<Map<String,Object>> ranking(String mode){
-  if(mode.equals("SURVIVAL"))return db.queryForList("SELECT nickname, rounds, wins, draws, wins * 2 + draws AS score FROM (SELECT DISTINCT ON(player_id) player_id,rounds,wins,draws,created_at FROM game_results WHERE mode='SURVIVAL' ORDER BY player_id,rounds DESC,(wins * 2 + draws) DESC,wins DESC,created_at) r JOIN players p ON p.id=r.player_id ORDER BY rounds DESC,(wins * 2 + draws) DESC,wins DESC,r.created_at,p.id LIMIT 30");
-  return db.queryForList("SELECT nickname,COUNT(*) AS games,COUNT(*) FILTER(WHERE outcome='WIN') AS wins,ROUND(100.0*COUNT(*) FILTER(WHERE outcome='WIN')/COUNT(*),1) AS rate FROM game_results r JOIN players p ON p.id=r.player_id WHERE mode='PVP' GROUP BY p.id,nickname HAVING COUNT(*)>=10 ORDER BY rate DESC,wins DESC,p.id LIMIT 30");
+ static final int RANKING_SIZE=50, PVP_MIN_GAMES=10;
+ // Ranked views shared by the list and the caller's own row, so both always use the same order (docs/DECISIONS.md).
+ private static final String PVP_RANKED="WITH s AS (SELECT p.id,p.nickname,COUNT(*) AS games,COUNT(*) FILTER(WHERE outcome='WIN') AS wins,ROUND(100.0*COUNT(*) FILTER(WHERE outcome='WIN')/COUNT(*),1) AS rate FROM game_results r JOIN players p ON p.id=r.player_id WHERE mode='PVP' GROUP BY p.id,p.nickname HAVING COUNT(*)>="+PVP_MIN_GAMES+") SELECT id,nickname,games,wins,rate,ROW_NUMBER() OVER(ORDER BY rate DESC,wins DESC,id) AS rank FROM s";
+ private static final String SURVIVAL_RANKED="WITH b AS (SELECT DISTINCT ON(player_id) player_id,rounds,wins,draws,created_at FROM game_results WHERE mode='SURVIVAL' ORDER BY player_id,rounds DESC,wins DESC,created_at) SELECT p.id,p.nickname,b.rounds,b.wins,b.draws,b.wins*2+b.draws AS score,ROW_NUMBER() OVER(ORDER BY b.rounds DESC,b.wins DESC,b.created_at,p.id) AS rank FROM b JOIN players p ON p.id=b.player_id";
+ /** Top entries plus the caller's own standing, which may be outside the top list or not ranked yet. */
+ public Map<String,Object> ranking(String mode,String user){
+  return readSnapshot.execute(t->rankingSnapshot(mode,user));
+ }
+ private Map<String,Object> rankingSnapshot(String mode,String user){
+  boolean survival=mode.equals("SURVIVAL");String ranked=survival?SURVIVAL_RANKED:PVP_RANKED;var me=UUID.fromString(user);
+  var entries=db.queryForList("SELECT * FROM ("+ranked+") x WHERE rank<=? ORDER BY rank",RANKING_SIZE).stream().map(r->entry(r,me)).toList();
+  var mine=db.queryForList("SELECT * FROM ("+ranked+") x WHERE id=?",me).stream().map(r->entry(r,me)).findFirst().orElse(null);
+  Map<String,Object> result=new LinkedHashMap<>();
+  result.put("mode",survival?"SURVIVAL":"PVP");result.put("entries",entries);result.put("me",mine);result.put("limit",RANKING_SIZE);
+  if(!survival){result.put("minGames",PVP_MIN_GAMES);result.put("myGames",db.queryForObject("SELECT COUNT(*) FROM game_results WHERE player_id=? AND mode='PVP'",Long.class,me));}
+  return result;
+ }
+ private static Map<String,Object> entry(Map<String,Object> row,UUID me){
+  Map<String,Object> e=new LinkedHashMap<>(row);e.put("mine",me.equals(e.remove("id")));return e; // never expose other players' ids
  }
  public Map<String,Object> profile(String user){
   var rows=db.queryForList("SELECT mode,outcome,wins,draws,rounds,moves FROM game_results WHERE player_id=?",UUID.fromString(user));
   long wins=rows.stream().filter(r->r.get("mode").equals("PVP")&&r.get("outcome").equals("WIN")).count();long count=rows.stream().filter(r->r.get("mode").equals("PVP")).count();
   Map<String,Integer> distribution=new LinkedHashMap<>();for(var v:Rules.Move.values())distribution.put(v.name(),0);
   for(var r:rows)for(String s:r.get("moves").toString().split(","))if(distribution.containsKey(s))distribution.compute(s,(k,v)->v+1);
-  int best=rows.stream().filter(r->r.get("mode").equals("SURVIVAL")).mapToInt(r->((Number)r.get("rounds")).intValue()).max().orElse(0);
-  int bestScore=rows.stream().filter(r->r.get("mode").equals("SURVIVAL")).mapToInt(r->((Number)r.get("wins")).intValue()*2+((Number)r.get("draws")).intValue()).max().orElse(0);
-  return Map.of("games",count,"wins",wins,"best",best,"bestScore",bestScore,"distribution",distribution);
+  // Best survival run is one real game chosen by the ranking order, so rounds and score always belong together.
+  var best=db.queryForList("SELECT rounds,wins,draws,wins*2+draws AS score FROM game_results WHERE player_id=? AND mode='SURVIVAL' ORDER BY rounds DESC,wins DESC,created_at LIMIT 1",UUID.fromString(user)).stream().findFirst().orElse(null);
+  Map<String,Object> result=new LinkedHashMap<>();
+  result.put("games",count);result.put("wins",wins);result.put("losses",count-wins);result.put("bestSurvival",best);result.put("distribution",distribution);
+  return result;
  }
 }

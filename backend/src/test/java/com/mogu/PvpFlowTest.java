@@ -90,6 +90,7 @@ class PvpFlowTest {
   assertThat(result(a)).containsEntry("outcome","WIN").containsEntry("wins",3).containsEntry("rounds",3).containsEntry("moves","ROCK,ROCK,ROCK");
   assertThat(result(b)).containsEntry("outcome","LOSS").containsEntry("wins",0).containsEntry("rounds",3).containsEntry("moves","SCISSORS,SCISSORS,SCISSORS");
   assertThat((Integer)read(call(a,get("/api/me")),"$.wins")).isEqualTo(1);
+  assertThat((Integer)read(call(b,get("/api/me")),"$.losses")).isEqualTo(1);
   assertThat((Integer)read(call(b,get("/api/me")),"$.games")).isEqualTo(1);
   assertThat((String)read(call(a,get("/api/games/current")),"$.status")).isEqualTo("IDLE");
  }
@@ -287,6 +288,64 @@ class PvpFlowTest {
   assertThat(results(p)).isEmpty();
  }
 
+ // --- stage 3: records and rankings ---
+ @Test void bestSurvivalShowsRoundsAndScoreFromOneRealGame()throws Exception{
+  var p=register();
+  insertResult(p,"SURVIVAL","LOSS",1,8,9); // 9 rounds, 10 points
+  insertResult(p,"SURVIVAL","LOSS",8,0,8); // 8 rounds, 16 points: higher score but fewer rounds
+  String me=call(p,get("/api/me"));
+  assertThat((Integer)read(me,"$.bestSurvival.rounds")).isEqualTo(9);
+  assertThat((Integer)read(me,"$.bestSurvival.score")).isEqualTo(10); // not 16 from the other game
+ }
+
+ @Test void bestSurvivalBreaksRoundTiesByWins()throws Exception{
+  var p=register();
+  insertResult(p,"SURVIVAL","LOSS",2,4,6);
+  insertResult(p,"SURVIVAL","LOSS",5,1,6);
+  assertThat((Integer)read(call(p,get("/api/me")),"$.bestSurvival.wins")).isEqualTo(5);
+ }
+
+ @Test void profileWithoutSurvivalHasNoBestRecord()throws Exception{
+  var p=register();
+  String me=call(p,get("/api/me"));
+  assertThat((Object)read(me,"$.bestSurvival")).isNull();
+  assertThat((Integer)read(me,"$.games")).isZero();
+ }
+
+ @Test void pvpRankingShowsMyStandingOnlyAfterTheMinimumGames()throws Exception{
+  var p=register();
+  for(int i=0;i<9;i++)insertResult(p,"PVP",i<6?"WIN":"LOSS",3,0,3);
+  String before=call(p,get("/api/rankings?mode=PVP"));
+  assertThat((Object)read(before,"$.me")).isNull();
+  assertThat((Integer)read(before,"$.myGames")).isEqualTo(9);
+  assertThat((Integer)read(before,"$.minGames")).isEqualTo(10);
+  insertResult(p,"PVP","WIN",3,0,3);
+  String after=call(p,get("/api/rankings?mode=PVP"));
+  assertThat((Boolean)read(after,"$.me.mine")).isTrue();
+  assertThat((Integer)read(after,"$.me.games")).isEqualTo(10);
+  assertThat((Integer)read(after,"$.me.wins")).isEqualTo(7);
+  assertRankConsistent(after);
+ }
+
+ @Test void survivalRankingIncludesMyBestRunAndHidesPlayerIds()throws Exception{
+  var p=register();
+  insertResult(p,"SURVIVAL","LOSS",3,1,4);
+  String body=call(p,get("/api/rankings?mode=SURVIVAL"));
+  assertThat((Integer)read(body,"$.me.rounds")).isEqualTo(4);
+  assertThat((Integer)read(body,"$.me.score")).isEqualTo(7);
+  assertThat(body).doesNotContain(p.id());
+  assertThat((List<?>)read(body,"$.entries[?(@.id)]")).isEmpty();
+  assertRankConsistent(body);
+ }
+
+ void assertRankConsistent(String body){
+  int rank=((Number)read(body,"$.me.rank")).intValue();
+  List<Map<String,Object>> entries=read(body,"$.entries");
+  assertThat(entries.size()).isLessThanOrEqualTo(50);
+  for(int i=0;i<entries.size();i++)assertThat(((Number)entries.get(i).get("rank")).intValue()).isEqualTo(i+1);
+  if(rank<=entries.size())assertThat(entries.get(rank-1)).containsEntry("mine",true);
+ }
+
  // --- helpers ---
  Player register()throws Exception{
   String email="t-"+UUID.randomUUID()+"@test.mogu";
@@ -308,6 +367,9 @@ class PvpFlowTest {
  }
  static String body(MvcResult r)throws Exception{return r.getResponse().getContentAsString(StandardCharsets.UTF_8);}
  static <T> T read(String json,String path){return JsonPath.read(json,path);}
+ void insertResult(Player p,String mode,String outcome,int wins,int draws,int rounds){
+  db.update("INSERT INTO game_results(id,player_id,mode,outcome,wins,draws,rounds,moves) VALUES(?,?,?,?,?,?,?,?)",UUID.randomUUID(),UUID.fromString(p.id()),mode,outcome,wins,draws,rounds,"ROCK");
+ }
  List<Map<String,Object>> results(Player p){return db.queryForList("SELECT mode,outcome,wins,draws,rounds,moves FROM game_results WHERE player_id=? ORDER BY created_at",UUID.fromString(p.id()));}
  Map<String,Object> result(Player p){var rows=results(p);assertThat(rows).hasSize(1);return rows.getFirst();}
 }

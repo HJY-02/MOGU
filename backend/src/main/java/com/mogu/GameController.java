@@ -17,6 +17,6 @@ public class GameController {
  @GetMapping("/games/{id}") Object get(@AuthenticationPrincipal Jwt jwt,@PathVariable String id){return games.get(jwt.getSubject(),id);}
  @PostMapping("/games/{id}/moves") Object move(@AuthenticationPrincipal Jwt jwt,@PathVariable String id,@Valid @RequestBody Submission s){var state=games.move(jwt.getSubject(),id,s.round(),s.move());events.changed();return state;}
  @PostMapping("/games/{id}/leave") Object leave(@AuthenticationPrincipal Jwt jwt,@PathVariable String id){var state=games.leave(jwt.getSubject(),id);events.changed();return state;}
- @GetMapping("/rankings") Object ranking(@RequestParam(defaultValue="PVP") String mode){return games.ranking(mode);}
+ @GetMapping("/rankings") Object ranking(@AuthenticationPrincipal Jwt jwt,@RequestParam(defaultValue="PVP") String mode){return games.ranking(mode,jwt.getSubject());}
  @GetMapping("/me") Object me(@AuthenticationPrincipal Jwt jwt){return games.profile(jwt.getSubject());}
 }

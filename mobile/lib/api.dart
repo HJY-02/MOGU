@@ -17,6 +17,9 @@ class ApiException implements Exception {
 
 class Api extends ChangeNotifier {
   static const kakaoKey = String.fromEnvironment('KAKAO_NATIVE_APP_KEY');
+
+  /// Contact address shown in settings; empty until a support channel is decided.
+  static const supportEmail = String.fromEnvironment('SUPPORT_EMAIL');
   static const base = String.fromEnvironment(
     'API_URL',
     defaultValue: 'http://10.0.2.2:8080',

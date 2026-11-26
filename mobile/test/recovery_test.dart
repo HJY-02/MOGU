@@ -3,19 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mogu/api.dart';
 import 'package:mogu/game_screen.dart';
 
-/// Answers API calls from a script instead of the network.
-class FakeApi extends Api {
-  final dynamic Function(String path) answer;
-  FakeApi(this.answer) {
-    token = 'test-token';
-  }
-  @override
-  Future<dynamic> call(
-    String path, {
-    String method = 'GET',
-    Object? data,
-  }) async => answer(path);
-}
+import 'fake_api.dart';
 
 Map<String, dynamic> game(
   String status, {
