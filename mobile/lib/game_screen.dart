@@ -22,6 +22,7 @@ class _GameState extends State<GameScreen> {
   bool matchComplete = false;
   int acknowledged = 0;
   Timer? timer, matchTimer;
+  DateTime? roundEndsAt;
   WebSocketChannel? socket;
   StreamSubscription? subscription;
   final random = Random();
@@ -46,26 +47,33 @@ class _GameState extends State<GameScreen> {
       );
       if (!mounted) return;
       applyGame(result);
-      socket = WebSocketChannel.connect(
-        Uri.parse('${Api.base.replaceFirst('http', 'ws')}/events'),
-      );
-      subscription = socket!.stream.listen(
-        (_) {
-          refresh();
-        },
-        onError: (_) {},
-        onDone: () {},
-      );
-      await socket!.ready;
-      socket!.sink.add(widget.api.token!);
     } catch (e) {
       if (mounted) {
         setState(() => error = e.toString().replaceFirst('Exception: ', ''));
       }
     }
+    // Polling is the source of truth; start it before the socket so a hanging socket cannot stall updates.
     if (mounted && timer == null) {
       timer = Timer.periodic(const Duration(seconds: 1), (_) => refresh());
     }
+    if (mounted && socket == null) unawaited(connectSocket());
+  }
+
+  /// Optional push channel that only speeds up refreshes; failures fall back to polling silently.
+  Future<void> connectSocket() async {
+    try {
+      socket = WebSocketChannel.connect(
+        Uri.parse('${Api.base.replaceFirst('http', 'ws')}/events'),
+      );
+      subscription = socket!.stream.listen(
+        (_) => refresh(),
+        onError: (_) {},
+        onDone: () {},
+      );
+      await socket!.ready;
+      final token = widget.api.token;
+      if (token != null) socket!.sink.add(token);
+    } catch (_) {}
   }
 
   void applyGame(dynamic next) {
@@ -74,9 +82,14 @@ class _GameState extends State<GameScreen> {
         game?['status'] == 'PLAYING' && game?['id'] == updated['id'];
     final showIntro =
         widget.mode == 'PVP' && updated['status'] == 'PLAYING' && !wasPlaying;
+    final remaining = updated['remainingMillis'];
     setState(() {
       game = updated;
       id = game!['id'];
+      // Count down from the server's remaining time, not its timestamp, so a wrong device clock does not matter.
+      roundEndsAt = remaining is num && updated['status'] == 'PLAYING'
+          ? DateTime.now().add(Duration(milliseconds: remaining.toInt()))
+          : null;
       error = null;
       if (showIntro) matchComplete = true;
     });
@@ -116,7 +129,15 @@ class _GameState extends State<GameScreen> {
         applyGame(next);
       }
     } catch (e) {
-      if (mounted) {
+      if (!mounted) return;
+      if (e is ApiException && e.status == 404 && id != null) {
+        // The server no longer knows this game. A 404 cannot tell a restart (unsaved) from a finished game
+        // cleaned up after its retention period (saved), so the note stays neutral and points to the records.
+        setState(() {
+          game = {...?game, 'status': 'LOST'};
+          error = null;
+        });
+      } else {
         setState(() => error = e.toString().replaceFirst('Exception: ', ''));
       }
     } finally {
@@ -147,12 +168,35 @@ class _GameState extends State<GameScreen> {
         method: 'POST',
         data: {'round': game!['round'], 'move': moveCodes[choice]},
       );
-      if (mounted) setState(() => game = Map<String, dynamic>.from(next));
+      if (mounted) applyGame(next);
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  /// Why the game ended, when the headline alone does not explain it.
+  String? endNote() {
+    final status = game?['status'];
+    final reason = game?['endReason'];
+    final won = game?['won'] == true;
+    if (status == 'LOST') {
+      return "서버에서 이 경기 정보를 더 이상 찾을 수 없어요. 끝난 경기라면 결과는 '내 기록'에서 확인할 수 있어요.";
+    }
+    if (status == 'VOID') return '두 사람 모두 시간 안에 내지 않아 기록에 남지 않아요.';
+    if (widget.mode == 'SURVIVAL') {
+      return reason == 'TIMEOUT'
+          ? '시간 안에 내지 않아 도전이 끝났어요. 직전까지의 기록이 저장돼요.'
+          : null;
+    }
+    if (reason == 'LEFT') {
+      return won ? '상대방이 나갔어요. 승리로 기록돼요.' : '경기를 나가 기권패로 기록됐어요.';
+    }
+    if (reason == 'TIMEOUT') {
+      return won ? '상대가 시간 안에 내지 않아 승리했어요.' : '시간 안에 내지 않아 기권패로 기록됐어요.';
+    }
+    return null;
   }
 
   Future<void> exitGame() async {
@@ -290,12 +334,8 @@ class _GameState extends State<GameScreen> {
     try {
       final next = await widget.api.call('/survival', method: 'POST');
       if (!mounted) return;
-      setState(() {
-        game = Map<String, dynamic>.from(next);
-        id = game!['id'];
-        acknowledged = 0;
-        error = null;
-      });
+      acknowledged = 0;
+      applyGame(next);
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -342,11 +382,8 @@ class _GameState extends State<GameScreen> {
     final score = local ? wins * 2 + draws : game?['score'] ?? 0;
     final waiting = !local && (game == null || id == null);
     int? seconds;
-    if (widget.mode == 'PVP' && game?['deadline'] != null && !ended) {
-      seconds = DateTime.parse(game!['deadline'])
-          .difference(DateTime.now())
-          .inSeconds
-          .clamp(0, 30);
+    if (!local && roundEndsAt != null && !ended) {
+      seconds = roundEndsAt!.difference(DateTime.now()).inSeconds.clamp(0, 30);
     }
     return PopScope(
       canPop: false,
@@ -442,7 +479,9 @@ class _GameState extends State<GameScreen> {
                       waiting
                           ? '모구랑 잠깐 기다려줘'
                           : ended
-                          ? (widget.mode == 'SURVIVAL'
+                          ? (game?['status'] == 'LOST'
+                                ? '경기 정보를 찾을 수 없어요'
+                                : widget.mode == 'SURVIVAL'
                                 ? '${game?['survivalRounds'] ?? 0}라운드 생존 · $score점!'
                                 : game?['status'] == 'VOID'
                                 ? '이번 경기는 무효예요'
@@ -462,6 +501,15 @@ class _GameState extends State<GameScreen> {
                         fontWeight: FontWeight.w800,
                       ),
                     ),
+                    if (ended && endNote() != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          endNote()!,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: muted),
+                        ),
+                      ),
                     Center(child: Mogu(size: 210, mood: mood)),
                     if (waiting) ...[
                       const Center(child: CircularProgressIndicator()),

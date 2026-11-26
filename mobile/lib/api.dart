@@ -6,6 +6,15 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:kakao_flutter_sdk_user/kakao_flutter_sdk_user.dart';
 
+/// A server response with an error status; [status] lets screens react to specific cases (e.g. 404 after a restart).
+class ApiException implements Exception {
+  final int status;
+  final String message;
+  const ApiException(this.status, this.message);
+  @override
+  String toString() => 'Exception: $message';
+}
+
 class Api extends ChangeNotifier {
   static const kakaoKey = String.fromEnvironment('KAKAO_NATIVE_APP_KEY');
   static const base = String.fromEnvironment(
@@ -38,7 +47,8 @@ class Api extends ChangeNotifier {
           .timeout(const Duration(seconds: 10));
       if (response.statusCode == 401) {
         if (!path.startsWith('/auth')) await logout();
-        throw Exception(
+        throw ApiException(
+          401,
           path.startsWith('/auth') ? '이메일과 비밀번호를 확인해주세요.' : '다시 로그인해주세요.',
         );
       }
@@ -47,7 +57,7 @@ class Api extends ChangeNotifier {
         try {
           message = jsonDecode(response.body)['message'] ?? message;
         } catch (_) {}
-        throw Exception(message);
+        throw ApiException(response.statusCode, message);
       }
       return response.body.isEmpty
           ? null

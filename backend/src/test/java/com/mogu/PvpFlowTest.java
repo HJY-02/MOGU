@@ -86,6 +86,7 @@ class PvpFlowTest {
   assertThat((Integer)read(viewA,"$.score")).isEqualTo(6);
   assertThat((Integer)read(viewB,"$.score")).isZero();
   assertThat((Integer)read(viewB,"$.losses")).isEqualTo(3);
+  assertThat((String)read(viewB,"$.endReason")).isEqualTo("COMPLETED");
   assertThat(result(a)).containsEntry("outcome","WIN").containsEntry("wins",3).containsEntry("rounds",3).containsEntry("moves","ROCK,ROCK,ROCK");
   assertThat(result(b)).containsEntry("outcome","LOSS").containsEntry("wins",0).containsEntry("rounds",3).containsEntry("moves","SCISSORS,SCISSORS,SCISSORS");
   assertThat((Integer)read(call(a,get("/api/me")),"$.wins")).isEqualTo(1);
@@ -132,6 +133,7 @@ class PvpFlowTest {
   String viewB=call(b,get("/api/games/"+id));
   assertThat((String)read(viewB,"$.status")).isEqualTo("FINISHED");
   assertThat((Boolean)read(viewB,"$.won")).isFalse();
+  assertThat((String)read(viewB,"$.endReason")).isEqualTo("TIMEOUT");
   assertThat(result(a)).containsEntry("outcome","WIN");
   assertThat(result(b)).containsEntry("outcome","LOSS");
  }
@@ -158,6 +160,7 @@ class PvpFlowTest {
   String viewB=call(b,get("/api/games/"+id));
   assertThat((String)read(viewB,"$.status")).isEqualTo("FINISHED");
   assertThat((Boolean)read(viewB,"$.won")).isTrue();
+  assertThat((String)read(viewB,"$.endReason")).isEqualTo("LEFT");
   assertThat(result(a)).containsEntry("outcome","LOSS").containsEntry("wins",1);
   assertThat(result(b)).containsEntry("outcome","WIN");
  }
@@ -192,6 +195,98 @@ class PvpFlowTest {
   assertThat(result(p)).containsEntry("mode","SURVIVAL").containsEntry("outcome","LOSS").containsEntry("rounds",survived);
  }
 
+ // --- stage 2: disconnects and recovery ---
+ @Test void serverReportsRemainingTimeSoDeviceClocksDoNotMatter()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  assertThat(((Number)read(call(a,get("/api/games/"+id)),"$.remainingMillis")).longValue()).isEqualTo(30_000);
+  clock.advance(Duration.ofSeconds(12));
+  assertThat(((Number)read(call(b,get("/api/games/"+id)),"$.remainingMillis")).longValue()).isEqualTo(18_000);
+  leaveAndForget(a,id);
+ }
+
+ @Test void timeoutsAreRecordedEvenWhenNoAppIsPolling()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  move(a,id,1,"ROCK");
+  clock.advance(PAST_LIMIT);
+  for(int i=0;i<40&&results(a).isEmpty();i++)Thread.sleep(100); // the scheduled sweep runs every second
+  assertThat(result(a)).containsEntry("outcome","WIN");
+  assertThat(result(b)).containsEntry("outcome","LOSS");
+ }
+
+ @Test void reopeningTheAppResumesTheActiveGameInEachMode()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  assertThat((String)read(call(a,post("/api/queue")),"$.id")).isEqualTo(id);
+  assertThat(mvc.perform(auth(a,post("/api/survival"))).andReturn().getResponse().getStatus()).isEqualTo(409);
+  leaveAndForget(a,id);
+  var p=register();
+  String survival=read(call(p,post("/api/survival")),"$.id");
+  assertThat((String)read(call(p,post("/api/survival")),"$.id")).isEqualTo(survival);
+  var res=mvc.perform(auth(p,post("/api/queue"))).andReturn();
+  assertThat(res.getResponse().getStatus()).isEqualTo(409);
+  assertThat(body(res)).contains("서바이벌");
+  leaveAndForget(p,survival);
+ }
+
+ @Test void aQueuedPlayerWhoStopsPollingIsNotMatched()throws Exception{
+  var ghost=register();var b=register();
+  call(ghost,post("/api/queue"));
+  clock.advance(GameService.QUEUE_STALE.plusSeconds(1));
+  assertThat((String)read(call(b,post("/api/queue")),"$.status")).isEqualTo("QUEUED");
+  assertThat((String)read(call(ghost,get("/api/games/current")),"$.status")).isEqualTo("IDLE");
+  call(b,delete("/api/queue"));
+ }
+
+ @Test void aQueuedPlayerWhoKeepsPollingStaysInTheQueue()throws Exception{
+  var a=register();var b=register();
+  call(a,post("/api/queue"));
+  for(int i=0;i<3;i++){clock.advance(Duration.ofSeconds(10));assertThat((String)read(call(a,get("/api/games/current")),"$.status")).isEqualTo("QUEUED");}
+  assertThat((String)read(call(b,post("/api/queue")),"$.status")).isEqualTo("PLAYING");
+  leaveAndForget(a,read(call(a,get("/api/games/current")),"$.id"));
+ }
+
+ @Test void finishedGamesStayReadableBrieflyThenReturnAClearNotFound()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  leaveAndForget(a,id);
+  assertThat((String)read(call(b,get("/api/games/"+id)),"$.status")).isEqualTo("FINISHED");
+  clock.advance(GameService.FINISHED_RETENTION.plusSeconds(1));
+  var res=mvc.perform(auth(b,get("/api/games/"+id))).andReturn();
+  assertThat(res.getResponse().getStatus()).isEqualTo(404);
+  assertThat(body(res)).contains("경기를 찾을 수 없어요");
+ }
+
+ @Test void repeatedRequestsAreHarmless()throws Exception{
+  var a=register();var b=register();
+  call(a,post("/api/queue"));call(a,post("/api/queue"));
+  String id=read(call(b,post("/api/queue")),"$.id");
+  move(a,id,1,"ROCK");move(a,id,1,"ROCK");move(b,id,1,"PAPER");
+  assertThat((List<?>)read(call(a,get("/api/games/"+id)),"$.history")).hasSize(1);
+  call(a,post("/api/games/"+id+"/leave"));call(a,post("/api/games/"+id+"/leave"));
+  assertThat(result(a)).containsEntry("outcome","LOSS");assertThat(result(b)).containsEntry("outcome","WIN");
+ }
+
+ @Test void survivalTimeoutEndsTheRunAndKeepsTheRoundsSurvived()throws Exception{
+  var p=register();String state=null;
+  for(int attempt=0;attempt<50;attempt++){ // the bot is random: retry until the first round is not a loss
+   state=call(p,post("/api/survival"));state=move(p,read(state,"$.id"),1,"ROCK");
+   if(read(state,"$.status").equals("PLAYING"))break;
+  }
+  assertThat((String)read(state,"$.status")).isEqualTo("PLAYING");
+  int survived=read(state,"$.survivalRounds");
+  clock.advance(PAST_LIMIT);
+  String ended=call(p,get("/api/games/"+read(state,"$.id")));
+  assertThat((String)read(ended,"$.status")).isEqualTo("FINISHED");
+  assertThat((String)read(ended,"$.endReason")).isEqualTo("TIMEOUT");
+  var rows=results(p);
+  assertThat(rows.getLast()).containsEntry("outcome","LOSS").containsEntry("rounds",survived);
+ }
+
+ @Test void leavingSurvivalIsNotRecorded()throws Exception{
+  var p=register();String id=read(call(p,post("/api/survival")),"$.id");
+  String left=call(p,post("/api/games/"+id+"/leave"));
+  assertThat((String)read(left,"$.status")).isEqualTo("ABANDONED");
+  assertThat(results(p)).isEmpty();
+ }
+
  // --- helpers ---
  Player register()throws Exception{
   String email="t-"+UUID.randomUUID()+"@test.mogu";
@@ -213,6 +308,6 @@ class PvpFlowTest {
  }
  static String body(MvcResult r)throws Exception{return r.getResponse().getContentAsString(StandardCharsets.UTF_8);}
  static <T> T read(String json,String path){return JsonPath.read(json,path);}
- List<Map<String,Object>> results(Player p){return db.queryForList("SELECT mode,outcome,wins,draws,rounds,moves FROM game_results WHERE player_id=?",UUID.fromString(p.id()));}
+ List<Map<String,Object>> results(Player p){return db.queryForList("SELECT mode,outcome,wins,draws,rounds,moves FROM game_results WHERE player_id=? ORDER BY created_at",UUID.fromString(p.id()));}
  Map<String,Object> result(Player p){var rows=results(p);assertThat(rows).hasSize(1);return rows.getFirst();}
 }
