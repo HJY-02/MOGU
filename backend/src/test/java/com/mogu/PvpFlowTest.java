@@ -1,0 +1,218 @@
+package com.mogu;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+
+import com.jayway.jsonpath.JsonPath;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+
+/** Two real accounts play through the HTTP API against PostgreSQL; time is controlled by a test clock. */
+@SpringBootTest
+@AutoConfigureMockMvc
+class PvpFlowTest {
+ @TestConfiguration static class Clocks {
+  @Bean @Primary MutableClock testClock(){return new MutableClock();}
+ }
+ static final class MutableClock extends Clock {
+  private volatile Instant now=Instant.parse("2026-01-01T00:00:00Z");
+  void advance(Duration d){now=now.plus(d);}
+  @Override public Instant instant(){return now;}
+  @Override public ZoneId getZone(){return ZoneOffset.UTC;}
+  @Override public Clock withZone(ZoneId zone){return this;}
+ }
+ record Player(String token,String id){}
+
+ @Autowired MockMvc mvc; @Autowired JdbcTemplate db; @Autowired MutableClock clock;
+ static final Duration PAST_LIMIT=GameService.ROUND_LIMIT.plusSeconds(1);
+
+ @Test void matchingPairsTwoAccountsIntoTheSameGame()throws Exception{
+  var a=register();var b=register();
+  assertThat((String)read(call(a,post("/api/queue")),"$.status")).isEqualTo("QUEUED");
+  String started=call(b,post("/api/queue"));
+  assertThat((String)read(started,"$.status")).isEqualTo("PLAYING");
+  String current=call(a,get("/api/games/current"));
+  assertThat((String)read(current,"$.id")).isEqualTo(read(started,"$.id"));
+  assertThat((String)read(current,"$.status")).isEqualTo("PLAYING");
+  assertThat((Integer)read(current,"$.round")).isEqualTo(1);
+  leaveAndForget(a,read(started,"$.id"));
+ }
+
+ @Test void movesStayHiddenUntilBothSubmitAndCannotBeChanged()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  String mine=move(a,id,1,"ROCK");
+  assertThat((Boolean)read(mine,"$.submitted")).isTrue();
+  assertThat((List<?>)read(mine,"$.history")).isEmpty();
+  String theirs=call(b,get("/api/games/"+id));
+  assertThat((Boolean)read(theirs,"$.submitted")).isFalse();
+  assertThat(theirs).doesNotContain("ROCK");
+  move(a,id,1,"PAPER"); // resubmission is ignored
+  String afterB=move(b,id,1,"SCISSORS");
+  assertThat((String)read(afterB,"$.history[0].mine")).isEqualTo("SCISSORS");
+  assertThat((String)read(afterB,"$.history[0].theirs")).isEqualTo("ROCK");
+  assertThat((Integer)read(afterB,"$.history[0].result")).isEqualTo(-1);
+  String viewA=call(a,get("/api/games/"+id));
+  assertThat((String)read(viewA,"$.history[0].mine")).isEqualTo("ROCK");
+  assertThat((Integer)read(viewA,"$.history[0].result")).isEqualTo(1);
+  leaveAndForget(a,id);
+ }
+
+ @Test void threeWinsEndEarlyAndBothRecordsAreSaved()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  for(int r=1;r<=3;r++){move(a,id,r,"ROCK");move(b,id,r,"SCISSORS");}
+  String viewA=call(a,get("/api/games/"+id)),viewB=call(b,get("/api/games/"+id));
+  assertThat((String)read(viewA,"$.status")).isEqualTo("FINISHED");
+  assertThat((Boolean)read(viewA,"$.won")).isTrue();
+  assertThat((Boolean)read(viewB,"$.won")).isFalse();
+  assertThat((Integer)read(viewA,"$.score")).isEqualTo(6);
+  assertThat((Integer)read(viewB,"$.score")).isZero();
+  assertThat((Integer)read(viewB,"$.losses")).isEqualTo(3);
+  assertThat(result(a)).containsEntry("outcome","WIN").containsEntry("wins",3).containsEntry("rounds",3).containsEntry("moves","ROCK,ROCK,ROCK");
+  assertThat(result(b)).containsEntry("outcome","LOSS").containsEntry("wins",0).containsEntry("rounds",3).containsEntry("moves","SCISSORS,SCISSORS,SCISSORS");
+  assertThat((Integer)read(call(a,get("/api/me")),"$.wins")).isEqualTo(1);
+  assertThat((Integer)read(call(b,get("/api/me")),"$.games")).isEqualTo(1);
+  assertThat((String)read(call(a,get("/api/games/current")),"$.status")).isEqualTo("IDLE");
+ }
+
+ @Test void fiveRoundsWithAWinGapFinishWithoutThreeWins()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  play(a,b,id,1,new String[][]{{"ROCK","SCISSORS"},{"SCISSORS","ROCK"},{"PAPER","ROCK"},{"ROCK","ROCK"},{"PAPER","PAPER"}});
+  String view=call(a,get("/api/games/"+id));
+  assertThat((String)read(view,"$.status")).isEqualTo("FINISHED");
+  assertThat((Boolean)read(view,"$.won")).isTrue();
+  assertThat(result(a)).containsEntry("wins",2).containsEntry("draws",2).containsEntry("rounds",5);
+ }
+
+ @Test void regulationTieContinuesIntoSuddenDeathUntilFirstDecisiveRound()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  play(a,b,id,1,new String[][]{{"ROCK","SCISSORS"},{"SCISSORS","ROCK"},{"ROCK","ROCK"},{"ROCK","ROCK"},{"ROCK","ROCK"}});
+  assertThat((String)read(call(a,get("/api/games/"+id)),"$.status")).isEqualTo("PLAYING");
+  play(a,b,id,6,new String[][]{{"PAPER","PAPER"}});
+  assertThat((String)read(call(a,get("/api/games/"+id)),"$.status")).isEqualTo("PLAYING");
+  play(a,b,id,7,new String[][]{{"SCISSORS","ROCK"}});
+  String viewB=call(b,get("/api/games/"+id));
+  assertThat((String)read(viewB,"$.status")).isEqualTo("FINISHED");
+  assertThat((Boolean)read(viewB,"$.won")).isTrue();
+  assertThat(result(b)).containsEntry("outcome","WIN").containsEntry("wins",2).containsEntry("rounds",7);
+  assertThat(result(a)).containsEntry("outcome","LOSS").containsEntry("draws",4);
+ }
+
+ @Test void eachRoundGetsAFreshThirtySecondLimit()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  clock.advance(Duration.ofSeconds(20));
+  move(a,id,1,"ROCK");move(b,id,1,"ROCK");
+  clock.advance(Duration.ofSeconds(20));
+  assertThat((String)read(call(a,get("/api/games/"+id)),"$.status")).isEqualTo("PLAYING");
+  leaveAndForget(a,id);
+ }
+
+ @Test void timeoutForfeitsOnlyThePlayerWhoDidNotSubmit()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  move(a,id,1,"PAPER");
+  clock.advance(PAST_LIMIT);
+  String viewB=call(b,get("/api/games/"+id));
+  assertThat((String)read(viewB,"$.status")).isEqualTo("FINISHED");
+  assertThat((Boolean)read(viewB,"$.won")).isFalse();
+  assertThat(result(a)).containsEntry("outcome","WIN");
+  assertThat(result(b)).containsEntry("outcome","LOSS");
+ }
+
+ @Test void timeoutWithoutAnySubmissionVoidsTheGameWithoutRecords()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  clock.advance(PAST_LIMIT);
+  assertThat((String)read(call(a,get("/api/games/"+id)),"$.status")).isEqualTo("VOID");
+  assertThat(results(a)).isEmpty();assertThat(results(b)).isEmpty();
+ }
+
+ @Test void leavingAfterTheLimitStillVoidsInsteadOfForfeiting()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  clock.advance(PAST_LIMIT);
+  String left=call(a,post("/api/games/"+id+"/leave"));
+  assertThat((String)read(left,"$.status")).isEqualTo("VOID");
+  assertThat(results(a)).isEmpty();assertThat(results(b)).isEmpty();
+ }
+
+ @Test void leavingDuringPlayGivesTheOpponentTheWin()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  move(a,id,1,"ROCK");move(b,id,1,"SCISSORS");
+  call(a,post("/api/games/"+id+"/leave"));
+  String viewB=call(b,get("/api/games/"+id));
+  assertThat((String)read(viewB,"$.status")).isEqualTo("FINISHED");
+  assertThat((Boolean)read(viewB,"$.won")).isTrue();
+  assertThat(result(a)).containsEntry("outcome","LOSS").containsEntry("wins",1);
+  assertThat(result(b)).containsEntry("outcome","WIN");
+ }
+
+ @Test void cancellingTheQueueKeepsAPlayerOutOfTheNextMatch()throws Exception{
+  var a=register();var b=register();
+  call(a,post("/api/queue"));
+  call(a,delete("/api/queue"));
+  assertThat((String)read(call(a,get("/api/games/current")),"$.status")).isEqualTo("IDLE");
+  assertThat((String)read(call(b,post("/api/queue")),"$.status")).isEqualTo("QUEUED");
+  call(b,delete("/api/queue"));
+ }
+
+ @Test void staleRoundsAndForeignGamesAreRejected()throws Exception{
+  var a=register();var b=register();var outsider=register();String id=match(a,b);
+  assertThat(mvc.perform(auth(a,post("/api/games/"+id+"/moves")).contentType(MediaType.APPLICATION_JSON).content("{\"round\":2,\"move\":\"ROCK\"}")).andReturn().getResponse().getStatus()).isEqualTo(409);
+  assertThat(mvc.perform(auth(outsider,get("/api/games/"+id))).andReturn().getResponse().getStatus()).isEqualTo(404);
+  assertThat(mvc.perform(get("/api/games/current")).andReturn().getResponse().getStatus()).isEqualTo(401);
+  leaveAndForget(a,id);
+ }
+
+ @Test void survivalRecordsRoundsBeforeTheLosingRound()throws Exception{
+  var p=register();
+  String state=call(p,post("/api/survival"));String id=read(state,"$.id");
+  for(int r=1;r<=500&&read(state,"$.status").equals("PLAYING");r++)state=move(p,id,r,"ROCK");
+  assertThat((String)read(state,"$.status")).isEqualTo("FINISHED");
+  List<Integer> outcomes=read(state,"$.history[*].result");
+  assertThat(outcomes.getLast()).isEqualTo(-1);
+  assertThat(outcomes.subList(0,outcomes.size()-1)).doesNotContain(-1);
+  int survived=outcomes.size()-1;
+  assertThat((Integer)read(state,"$.survivalRounds")).isEqualTo(survived);
+  assertThat(result(p)).containsEntry("mode","SURVIVAL").containsEntry("outcome","LOSS").containsEntry("rounds",survived);
+ }
+
+ // --- helpers ---
+ Player register()throws Exception{
+  String email="t-"+UUID.randomUUID()+"@test.mogu";
+  var res=mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON).content("{\"email\":\""+email+"\",\"password\":\"password1\",\"nickname\":\"tester\"}")).andReturn();
+  assertThat(res.getResponse().getStatus()).isEqualTo(200);
+  String body=body(res);return new Player(read(body,"$.accessToken"),read(body,"$.userId"));
+ }
+ String match(Player a,Player b)throws Exception{call(a,post("/api/queue"));String s=call(b,post("/api/queue"));assertThat((String)read(s,"$.status")).isEqualTo("PLAYING");return read(s,"$.id");}
+ String move(Player p,String id,int round,String move)throws Exception{
+  return call(p,post("/api/games/"+id+"/moves").contentType(MediaType.APPLICATION_JSON).content("{\"round\":"+round+",\"move\":\""+move+"\"}"));
+ }
+ void play(Player a,Player b,String id,int first,String[][] rounds)throws Exception{for(int i=0;i<rounds.length;i++){move(a,id,first+i,rounds[i][0]);move(b,id,first+i,rounds[i][1]);}}
+ void leaveAndForget(Player p,String id)throws Exception{call(p,post("/api/games/"+id+"/leave"));}
+ MockHttpServletRequestBuilder auth(Player p,MockHttpServletRequestBuilder r){return r.header("Authorization","Bearer "+p.token());}
+ String call(Player p,MockHttpServletRequestBuilder r)throws Exception{
+  var res=mvc.perform(auth(p,r)).andReturn();
+  assertThat(res.getResponse().getStatus()).as(body(res)).isEqualTo(200);
+  return body(res);
+ }
+ static String body(MvcResult r)throws Exception{return r.getResponse().getContentAsString(StandardCharsets.UTF_8);}
+ static <T> T read(String json,String path){return JsonPath.read(json,path);}
+ List<Map<String,Object>> results(Player p){return db.queryForList("SELECT mode,outcome,wins,draws,rounds,moves FROM game_results WHERE player_id=?",UUID.fromString(p.id()));}
+ Map<String,Object> result(Player p){var rows=results(p);assertThat(rows).hasSize(1);return rows.getFirst();}
+}
