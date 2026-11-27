@@ -10,7 +10,7 @@
 | 1 | 게임 규칙과 API 검증 | 완료 · [보고서](docs/STAGE1.md) |
 | 2 | 끊김과 복구 | 완료 · [보고서](docs/STAGE2.md) |
 | 3 | 기록과 앱 흐름 | 완료 · [보고서](docs/STAGE3.md) |
-| 4 | 두 기기 Android 데모 | 예정 |
+| 4 | 두 기기 Android 데모 (USB) | 완료 · [보고서](docs/STAGE4.md) · [데모 절차](docs/DEMO.md) |
 | 5 | 운영 방식과 Firebase 판단 | 예정 |
 
 단계별 범위는 [docs/PLAN.md](docs/PLAN.md), 제품 규칙의 기준은 [docs/DECISIONS.md](docs/DECISIONS.md)입니다. 작업 규칙은 [AGENTS.md](AGENTS.md)를 따릅니다.
@@ -52,7 +52,7 @@ cd mobile
 ..\.tools\flutter\bin\flutter.bat run
 ```
 
-실제 휴대폰은 USB로 연결한 뒤 `adb reverse tcp:8080 tcp:8080`을 설정하고 `--dart-define=API_URL=http://127.0.0.1:8080`으로 실행합니다. USB를 다시 연결하면 reverse 설정도 다시 해야 합니다. 서버는 `127.0.0.1`에만 바인딩되어 외부에 공개되지 않습니다. 독립 PostgreSQL은 포트 `54329`, 데이터는 `.local/pgdata`에 있으며 Docker DB와 동시에 띄우지 않습니다.
+두 기기 데모는 [docs/DEMO.md](docs/DEMO.md)의 `scripts/demo-usb.ps1` 절차를 따릅니다. 직접 연결할 때는 휴대폰을 USB로 연결한 뒤 `adb reverse tcp:8080 tcp:8080`을 설정하고 `--dart-define=API_URL=http://127.0.0.1:8080`으로 실행합니다. USB를 다시 연결하면 reverse 설정도 다시 해야 합니다. 서버는 `127.0.0.1`에만 바인딩되어 외부에 공개되지 않습니다. 독립 PostgreSQL은 포트 `54329`, 데이터는 `.local/pgdata`에 있으며 Docker DB와 동시에 띄우지 않습니다.
 
 선택 설정 (`--dart-define`):
 - `KAKAO_NATIVE_APP_KEY`: 카카오 로그인 활성화. 서버 `.env`에도 `KAKAO_APP_ID`가 필요합니다.
