@@ -12,6 +12,10 @@ public class GameController {
  record Submission(@Min(1) int round,@NotNull Rules.Move move){}
  @PostMapping("/queue") Object join(@AuthenticationPrincipal Jwt jwt){var state=games.join(jwt.getSubject());events.changed();return state;}
  @DeleteMapping("/queue") void cancel(@AuthenticationPrincipal Jwt jwt){games.cancel(jwt.getSubject());}
+ record RoomCode(String code){}
+ @PostMapping("/rooms") Object createRoom(@AuthenticationPrincipal Jwt jwt){return games.createRoom(jwt.getSubject());}
+ @PostMapping("/rooms/join") Object joinRoom(@AuthenticationPrincipal Jwt jwt,@RequestBody RoomCode body){var state=games.joinRoom(jwt.getSubject(),body.code());events.changed();return state;}
+ @DeleteMapping("/rooms") void closeRoom(@AuthenticationPrincipal Jwt jwt){games.closeRoom(jwt.getSubject());}
  @GetMapping("/games/current") Object current(@AuthenticationPrincipal Jwt jwt){return games.state(jwt.getSubject());}
  @PostMapping("/survival") Object survival(@AuthenticationPrincipal Jwt jwt){return games.survival(jwt.getSubject());}
  @GetMapping("/games/{id}") Object get(@AuthenticationPrincipal Jwt jwt,@PathVariable String id){return games.get(jwt.getSubject(),id);}

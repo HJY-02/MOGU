@@ -20,14 +20,30 @@ public class GameService {
  static final Duration QUEUE_STALE=Duration.ofSeconds(15);
  /** Finished games stay readable this long so both players can load the final result. */
  static final Duration FINISHED_RETENTION=Duration.ofMinutes(10);
+ /** A friend room waits this long for the guest. */
+ static final Duration ROOM_LIFETIME=Duration.ofMinutes(10);
+ /** Joining needs the host's app to have polled this recently; long enough to hop to a messenger and send the code. */
+ static final Duration HOST_AWAY=Duration.ofSeconds(60);
+ /** Limits guessing of 6-digit room codes. */
+ static final int MAX_WRONG_CODES=10; static final Duration WRONG_CODE_WINDOW=Duration.ofMinutes(1);
  private final JdbcTemplate db; private final TransactionTemplate tx,readSnapshot; private final Clock clock; private final SecureRandom random=new SecureRandom();
  private final Map<String,Match> games=new HashMap<>(); private final Map<String,String> active=new HashMap<>();
  private final LinkedHashMap<String,Instant> queue=new LinkedHashMap<>(); // user -> last poll, in arrival order
+ static final class Room {
+  final String code,host; final Instant created; Instant hostSeen;
+  Room(String code,String host,Instant now){this.code=code;this.host=host;this.created=now;this.hostSeen=now;}
+ }
+ private final Map<String,Room> rooms=new HashMap<>(); private final Map<String,String> hosting=new HashMap<>(); // code -> room, host -> code
+ private final Map<String,Deque<Instant>> wrongCodes=new HashMap<>();
+ /** Player -> friend match their app has not opened by id yet. If the match ends before that (a lost reply, a friend who leaves at once), its result is still handed over. */
+ private final Map<String,String> unseen=new HashMap<>();
  static final class Match {
   String id=UUID.randomUUID().toString(),mode,a,b,status="PLAYING",winner="",reason="";
   int wa,wb,draws; Instant deadline,endedAt;
   Map<String,Rules.Move> pending=new HashMap<>(); List<Map<String,Object>> rounds=new ArrayList<>();
   Match(String mode,String a,String b){this.mode=mode;this.a=a;this.b=b;}
+  /** Two people play each other (random PVP or a friend room); survival plays the bot. */
+  boolean versus(){return !mode.equals("SURVIVAL");}
  }
  GameService(JdbcTemplate db,TransactionTemplate tx,Clock clock){
   this.db=db;this.tx=tx;this.clock=clock;
@@ -38,8 +54,8 @@ public class GameService {
  private ResponseStatusException bad(String message){return new ResponseStatusException(HttpStatus.CONFLICT,message);}
  public synchronized Map<String,Object> join(String user){
   sweep(); var current=active.get(user);
-  if(current!=null){if(games.get(current).mode.equals("PVP"))return snapshot(games.get(current),user);throw bad("진행 중인 서바이벌을 먼저 마쳐주세요.");}
-  queue.put(user,now());
+  if(current!=null){var mode=games.get(current).mode;if(mode.equals("PVP"))return snapshot(games.get(current),user);throw bad(mode.equals("FRIEND")?"진행 중인 친구 대전을 먼저 마쳐주세요.":"진행 중인 서바이벌을 먼저 마쳐주세요.");}
+  unseen.remove(user);closeRoom(user);queue.put(user,now());
   if(queue.size()>=2){var it=queue.keySet().iterator();String a=it.next(),b=it.next();queue.remove(a);queue.remove(b);create(new Match("PVP",a,b));}
   return state(user);
  }
@@ -47,8 +63,33 @@ public class GameService {
  public synchronized Map<String,Object> survival(String user){
   sweep(); var current=active.get(user);
   if(current!=null){if(games.get(current).mode.equals("SURVIVAL"))return snapshot(games.get(current),user);throw bad("진행 중인 PVP 경기를 먼저 마쳐주세요.");}
-  queue.remove(user);create(new Match("SURVIVAL",user,"BOT"));return state(user);
+  unseen.remove(user);queue.remove(user);closeRoom(user);create(new Match("SURVIVAL",user,"BOT"));return state(user);
  }
+ /** Opens a friend room and returns its code; asking again returns the same room. */
+ public synchronized Map<String,Object> createRoom(String user){
+  sweep();if(active.containsKey(user))throw bad("진행 중인 게임을 먼저 마쳐주세요.");
+  unseen.remove(user);queue.remove(user);
+  if(!hosting.containsKey(user)){
+   String code;do code=String.format("%06d",random.nextInt(1_000_000));while(rooms.containsKey(code));
+   rooms.put(code,new Room(code,user,now()));hosting.put(user,code);
+  }
+  return state(user);
+ }
+ /** Joining a friend's room starts the match at once. Friend matches are never ranked. */
+ public synchronized Map<String,Object> joinRoom(String user,String code){
+  sweep();var current=active.get(user);
+  if(current!=null){if(games.get(current).mode.equals("FRIEND"))return snapshot(games.get(current),user);throw bad("진행 중인 게임을 먼저 마쳐주세요.");}
+  if(code==null||!code.matches("[0-9]{6}"))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"방 코드는 숫자 6자리예요.");
+  var wrong=wrongCodes.get(user);
+  if(wrong!=null&&wrong.size()>=MAX_WRONG_CODES)throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"코드를 여러 번 틀렸어요. 잠시 후 다시 시도해주세요.");
+  var room=rooms.get(code);
+  if(room==null){wrongCodes.computeIfAbsent(user,k->new ArrayDeque<>()).add(now());throw new ResponseStatusException(HttpStatus.NOT_FOUND,"그 코드의 방이 없어요. 코드를 다시 확인해주세요.");}
+  if(room.host.equals(user))throw bad("내가 만든 방이에요. 친구에게 코드를 알려주세요.");
+  if(room.hostSeen.plus(HOST_AWAY).isBefore(now()))throw bad("방장이 잠시 자리를 비웠어요. 친구에게 방 화면을 열어달라고 해주세요.");
+  closeRoom(room.host);closeRoom(user);queue.remove(user);queue.remove(room.host);unseen.remove(user);
+  var m=new Match("FRIEND",room.host,user);create(m);unseen.put(room.host,m.id);unseen.put(user,m.id);return state(user);
+ }
+ public synchronized void closeRoom(String user){var code=hosting.remove(user);if(code!=null)rooms.remove(code);}
  private void create(Match m){m.deadline=now().plus(ROUND_LIMIT);games.put(m.id,m);active.put(m.a,m.id);if(!m.b.equals("BOT"))active.put(m.b,m.id);}
  public synchronized Map<String,Object> move(String user,String id,int round,Rules.Move move){
   sweep(); Match m=owned(user,id);
@@ -67,13 +108,17 @@ public class GameService {
  }
  public synchronized Map<String,Object> state(String user){
   sweep();var id=active.get(user);if(id!=null)return snapshot(games.get(id),user);
+  // My friend match ended before my app opened it. Kept until the app loads it by id, so a lost reply cannot hide it.
+  var missed=unseen.get(user);if(missed!=null&&games.containsKey(missed))return snapshot(games.get(missed),user);
+  var code=hosting.get(user);
+  if(code!=null){var room=rooms.get(code);room.hostSeen=now();return Map.of("status","ROOM","code",code,"expiresInMillis",Math.max(0,Duration.between(now(),room.created.plus(ROOM_LIFETIME)).toMillis()));}
   if(queue.containsKey(user)){queue.put(user,now());return Map.of("status","QUEUED");}
   return Map.of("status","IDLE");
  }
- public synchronized Map<String,Object> get(String user,String id){sweep();return snapshot(owned(user,id),user);}
+ public synchronized Map<String,Object> get(String user,String id){sweep();var m=owned(user,id);unseen.remove(user,id);return snapshot(m,user);}
  public synchronized Map<String,Object> leave(String user,String id){
   // A round whose limit already passed is settled by the timeout rule first, so leaving cannot turn a void game into a forfeit.
-  sweep();var m=owned(user,id);if(m.status.equals("PLAYING"))finish(m,m.a.equals(user)?m.b:m.a,m.mode.equals("PVP")?"FINISHED":"ABANDONED","LEFT");return snapshot(m,user);}
+  sweep();var m=owned(user,id);unseen.remove(user,id);if(m.status.equals("PLAYING"))finish(m,m.a.equals(user)?m.b:m.a,m.versus()?"FINISHED":"ABANDONED","LEFT");return snapshot(m,user);}
  private Match owned(String user,String id){
   var m=games.get(id);
   if(m==null||(!m.a.equals(user)&&!m.b.equals(user)))throw new ResponseStatusException(HttpStatus.NOT_FOUND,"경기를 찾을 수 없어요. 서버가 다시 시작되었거나 오래전에 끝난 경기예요.");
@@ -95,10 +140,14 @@ public class GameService {
    else finish(m,"","VOID","TIMEOUT");
   }
   games.values().removeIf(m->m.endedAt!=null&&m.endedAt.plus(FINISHED_RETENTION).isBefore(now));
+  unseen.values().removeIf(id->!games.containsKey(id));
   queue.values().removeIf(seen->seen.plus(QUEUE_STALE).isBefore(now));
+  for(var room:new ArrayList<>(rooms.values()))if(room.created.plus(ROOM_LIFETIME).isBefore(now))closeRoom(room.host);
+  for(var times:wrongCodes.values())while(!times.isEmpty()&&times.peekFirst().plus(WRONG_CODE_WINDOW).isBefore(now))times.pollFirst();
+  wrongCodes.values().removeIf(Deque::isEmpty);
  }
  private void finish(Match m,String winner,String status,String reason){
-  if(!status.equals("VOID")&&!status.equals("ABANDONED"))tx.executeWithoutResult(t->{save(m,m.a,winner);if(m.mode.equals("PVP"))save(m,m.b,winner);});
+  if(!status.equals("VOID")&&!status.equals("ABANDONED"))tx.executeWithoutResult(t->{save(m,m.a,winner);if(m.versus())save(m,m.b,winner);});
   m.winner=winner;m.status=status;m.reason=reason;m.endedAt=now();active.remove(m.a);active.remove(m.b);
  }
  private void save(Match m,String user,String winner){

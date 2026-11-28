@@ -353,6 +353,136 @@ class PvpFlowTest {
   assertThat(((Number)read(body(res),"$.expiresIn")).longValue()).isEqualTo(Duration.ofDays(7).toSeconds());
  }
 
+ // --- content 1: friend rooms ---
+ @Test void aFriendJoinsWithTheCodeAndTheMatchStarts()throws Exception{
+  var host=register();var guest=register();
+  String room=call(host,post("/api/rooms"));
+  assertThat((String)read(room,"$.status")).isEqualTo("ROOM");
+  String code=read(room,"$.code");assertThat(code).matches("[0-9]{6}");
+  assertThat((String)read(call(host,post("/api/rooms")),"$.code")).isEqualTo(code); // asking again keeps the room
+  String joined=call(guest,joinRoom(code));
+  assertThat((String)read(joined,"$.mode")).isEqualTo("FRIEND");
+  assertThat((String)read(joined,"$.status")).isEqualTo("PLAYING");
+  String hostView=call(host,get("/api/games/current"));
+  assertThat((String)read(hostView,"$.id")).isEqualTo(read(joined,"$.id"));
+  assertThat((String)read(call(guest,joinRoom(code)),"$.id")).isEqualTo(read(joined,"$.id")); // retry is harmless
+  leaveAndForget(host,read(joined,"$.id"));
+ }
+
+ @Test void friendMatchesAreSavedButNeverCountForTheRanking()throws Exception{
+  var host=register();var guest=register();String id=friendMatch(host,guest);
+  for(int r=1;r<=3;r++){move(host,id,r,"ROCK");move(guest,id,r,"SCISSORS");}
+  assertThat((Boolean)read(call(host,get("/api/games/"+id)),"$.won")).isTrue();
+  assertThat(result(host)).containsEntry("mode","FRIEND").containsEntry("outcome","WIN");
+  assertThat(result(guest)).containsEntry("mode","FRIEND").containsEntry("outcome","LOSS");
+  String me=call(host,get("/api/me"));
+  assertThat((Integer)read(me,"$.games")).isZero();
+  assertThat((Integer)read(me,"$.wins")).isZero();
+  assertThat((Integer)read(me,"$.distribution.ROCK")).isEqualTo(3);
+  assertThat((Integer)read(call(host,get("/api/rankings?mode=PVP")),"$.myGames")).isZero();
+ }
+
+ @Test void friendMatchesUseTheSameTimeoutAndLeaveRules()throws Exception{
+  var host=register();var guest=register();String id=friendMatch(host,guest);
+  move(host,id,1,"PAPER");clock.advance(PAST_LIMIT);
+  assertThat((Boolean)read(call(host,get("/api/games/"+id)),"$.won")).isTrue();
+  var a=register();var b=register();String second=friendMatch(a,b);
+  assertThat((String)read(call(a,post("/api/games/"+second+"/leave")),"$.status")).isEqualTo("FINISHED");
+  assertThat((Boolean)read(call(b,get("/api/games/"+second)),"$.won")).isTrue();
+  assertThat(result(a)).containsEntry("outcome","LOSS");
+ }
+
+ @Test void badCodesAreRejectedWithAClearReason()throws Exception{
+  var host=register();var guest=register();
+  String code=read(call(host,post("/api/rooms")),"$.code");
+  String other=code.equals("000000")?"000001":"000000";
+  assertRejected(guest,joinRoom(other),404,"방이 없어요");
+  assertRejected(guest,joinRoom("12ab"),400,"숫자 6자리");
+  assertRejected(guest,post("/api/rooms/join").contentType(MediaType.APPLICATION_JSON).content("{}"),400,"숫자 6자리");
+  assertRejected(host,joinRoom(code),409,"내가 만든 방");
+  assertThat(mvc.perform(joinRoom(code)).andReturn().getResponse().getStatus()).isEqualTo(401);
+  call(host,delete("/api/rooms"));
+  assertRejected(guest,joinRoom(code),404,"방이 없어요");
+ }
+
+ @Test void guessingCodesIsLimitedAndRecoversLater()throws Exception{
+  var host=register();var guest=register();
+  String code=read(call(host,post("/api/rooms")),"$.code");
+  String wrong=code.equals("000000")?"000001":"000000";
+  for(int i=0;i<GameService.MAX_WRONG_CODES;i++)assertRejected(guest,joinRoom(wrong),404,"방이 없어요");
+  assertRejected(guest,joinRoom(code),429,"여러 번 틀렸어요");
+  clock.advance(GameService.WRONG_CODE_WINDOW.plusSeconds(1));
+  call(host,get("/api/games/current"));
+  String joined=call(guest,joinRoom(code));
+  assertThat((String)read(joined,"$.status")).isEqualTo("PLAYING");
+  leaveAndForget(host,read(joined,"$.id"));
+ }
+
+ @Test void roomsExpireAndAnAbsentHostCannotBeJoined()throws Exception{
+  var host=register();var guest=register();
+  String code=read(call(host,post("/api/rooms")),"$.code");
+  clock.advance(GameService.HOST_AWAY.plusSeconds(1));
+  assertRejected(guest,joinRoom(code),409,"자리를 비웠어요");
+  assertThat((String)read(call(host,get("/api/games/current")),"$.code")).isEqualTo(code); // host is back
+  clock.advance(GameService.ROOM_LIFETIME);
+  assertRejected(guest,joinRoom(code),404,"방이 없어요");
+  assertThat((String)read(call(host,get("/api/games/current")),"$.status")).isEqualTo("IDLE");
+ }
+
+ @Test void aRoomHostIsNotMatchedRandomlyAndOtherModesCloseTheRoom()throws Exception{
+  var host=register();var stranger=register();
+  String code=read(call(host,post("/api/rooms")),"$.code");
+  assertThat((String)read(call(stranger,post("/api/queue")),"$.status")).isEqualTo("QUEUED");
+  call(stranger,delete("/api/queue"));
+  call(host,post("/api/queue")); // switching to random matching closes the room
+  assertRejected(stranger,joinRoom(code),404,"방이 없어요");
+  call(host,delete("/api/queue"));
+  var guest=register();String id=friendMatch(host,guest);
+  assertRejected(host,post("/api/rooms"),409,"먼저 마쳐주세요");
+  assertRejected(host,post("/api/queue"),409,"친구 대전");
+  leaveAndForget(host,id);
+ }
+
+ @Test void aHostWhoMissedTheWholeMatchStillGetsTheResultUntilOpeningIt()throws Exception{
+  var host=register();var guest=register();String id=friendMatch(host,guest);
+  call(guest,post("/api/games/"+id+"/leave")); // the guest leaves before the host's next poll
+  for(int poll=0;poll<2;poll++){ // a lost reply is answered again
+   String missed=call(host,get("/api/games/current"));
+   assertThat((String)read(missed,"$.id")).isEqualTo(id);
+   assertThat((String)read(missed,"$.status")).isEqualTo("FINISHED");
+   assertThat((Boolean)read(missed,"$.won")).isTrue();
+  }
+  call(host,get("/api/games/"+id)); // the game screen opened it
+  assertThat((String)read(call(host,get("/api/games/current")),"$.status")).isEqualTo("IDLE");
+  // A host who opened the running match, or started something else, is not shown an old result.
+  var a=register();var b=register();String seen=friendMatch(a,b);
+  call(a,get("/api/games/"+seen));call(b,post("/api/games/"+seen+"/leave"));
+  assertThat((String)read(call(a,get("/api/games/current")),"$.status")).isEqualTo("IDLE");
+  var c=register();var d=register();String skipped=friendMatch(c,d);
+  call(d,post("/api/games/"+skipped+"/leave"));
+  assertThat((String)read(call(c,post("/api/rooms")),"$.status")).isEqualTo("ROOM");
+  call(c,delete("/api/rooms"));
+  // The guest whose join reply was lost gets the result too, even if the host left at once.
+  var h=register();var lost=register();String quick=friendMatch(h,lost);
+  call(h,post("/api/games/"+quick+"/leave"));
+  String guestView=call(lost,get("/api/games/current"));
+  assertThat((String)read(guestView,"$.id")).isEqualTo(quick);
+  assertThat((Boolean)read(guestView,"$.won")).isTrue();
+  // Joining someone else's room drops the old unseen result too.
+  var e=register();var f=register();var g=register();String old=friendMatch(e,f);
+  call(f,post("/api/games/"+old+"/leave"));
+  String joined=friendMatch(g,e);call(g,post("/api/games/"+joined+"/leave"));call(e,get("/api/games/"+joined));
+  assertThat((String)read(call(e,get("/api/games/current")),"$.status")).isEqualTo("IDLE");
+ }
+
+ MockHttpServletRequestBuilder joinRoom(String code){return post("/api/rooms/join").contentType(MediaType.APPLICATION_JSON).content("{\"code\":\""+code+"\"}");}
+ String friendMatch(Player host,Player guest)throws Exception{String code=read(call(host,post("/api/rooms")),"$.code");return read(call(guest,joinRoom(code)),"$.id");}
+ void assertRejected(Player p,MockHttpServletRequestBuilder request,int status,String message)throws Exception{
+  var res=mvc.perform(auth(p,request)).andReturn();
+  assertThat(res.getResponse().getStatus()).as(body(res)).isEqualTo(status);
+  assertThat(body(res)).contains(message);
+ }
+
  // --- helpers ---
  Player register()throws Exception{
   String email="t-"+UUID.randomUUID()+"@test.mogu";
