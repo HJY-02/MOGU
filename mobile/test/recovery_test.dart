@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mogu/api.dart';
+import 'package:mogu/design.dart';
 import 'package:mogu/game_screen.dart';
 
 import 'fake_api.dart';
@@ -45,7 +46,7 @@ void main() {
       FakeApi((_) => game('FINISHED', reason: 'LEFT', won: true)),
       'PVP',
     );
-    expect(find.text('상대방이 나갔어요. 승리로 기록돼요.'), findsOneWidget);
+    expect(find.text(keepWords('상대방이 나갔어요. 승리로 기록돼요.')), findsOneWidget);
     await close(tester);
   });
 
@@ -55,7 +56,7 @@ void main() {
       FakeApi((_) => game('FINISHED', reason: 'TIMEOUT')),
       'PVP',
     );
-    expect(find.text('시간 안에 내지 않아 기권패로 기록됐어요.'), findsOneWidget);
+    expect(find.text(keepWords('시간 안에 내지 않아 기권패로 기록됐어요.')), findsOneWidget);
     await close(tester);
   });
 
@@ -71,10 +72,10 @@ void main() {
       ),
       'PVP',
     );
-    expect(find.text('경기 정보를 찾을 수 없어요'), findsOneWidget);
+    expect(find.text(keepWords('경기 정보를 찾을 수 없어요')), findsOneWidget);
     // A 404 may also mean a finished, already-saved game was cleaned up, so the note must not claim it was unrecorded.
-    expect(find.textContaining('내 기록'), findsOneWidget);
-    expect(find.textContaining('기록에 남지 않아요'), findsNothing);
+    expect(find.textContaining(keepWords('내 기록')), findsOneWidget);
+    expect(find.textContaining(keepWords('기록에 남지 않아요')), findsNothing);
     await close(tester);
   });
 
@@ -87,7 +88,13 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.textContaining(RegExp(r'^(29|30)s$')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('countdown')),
+        matching: find.textContaining(RegExp(r'^(29|30)$')),
+      ),
+      findsOneWidget,
+    );
     await close(tester);
   });
 }

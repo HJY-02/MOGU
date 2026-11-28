@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'api.dart';
 import 'auth_screen.dart';
 import 'design.dart';
+import 'friend_room_screen.dart';
 import 'game_screen.dart';
 import 'records_screen.dart';
 
@@ -131,7 +132,8 @@ class _HomeState extends State<HomeShell> {
     }
   }
 
-  Future<void> play(String mode) async {
+  /// [gameId] is the friend match the resume banner showed, loaded by id so its result survives if it ends meanwhile.
+  Future<void> play(String mode, {String? gameId}) async {
     if (mode != 'PRACTICE' && !widget.api.loggedIn) {
       await Navigator.push(
         context,
@@ -141,9 +143,26 @@ class _HomeState extends State<HomeShell> {
     }
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => GameScreen(widget.api, mode)),
+      MaterialPageRoute(
+        builder: (_) => GameScreen(widget.api, mode, gameId: gameId),
+      ),
     );
     if (mounted) setState(() {});
+    await checkOngoing();
+  }
+
+  Future<void> openFriendRoom() async {
+    if (!widget.api.loggedIn) {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => AuthScreen(widget.api)),
+      );
+      if (!widget.api.loggedIn || !mounted) return;
+    }
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => FriendRoomScreen(widget.api)),
+    );
     await checkOngoing();
   }
 
@@ -192,7 +211,7 @@ class _HomeState extends State<HomeShell> {
     ),
   );
   Widget home() => ListView(
-    padding: const EdgeInsets.fromLTRB(24, 18, 24, 28),
+    padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
     children: [
       Row(
         children: [
@@ -205,20 +224,54 @@ class _HomeState extends State<HomeShell> {
             ),
           ),
           const Spacer(),
-          TextButton(
-            onPressed: () {
-              if (widget.api.loggedIn) {
-                setState(() => tab = 2);
-              } else {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => AuthScreen(widget.api)),
-                );
-              }
-            },
-            child: Text(
-              widget.api.loggedIn ? '${widget.api.nickname} 님' : '로그인',
-              style: const TextStyle(color: ink, fontWeight: FontWeight.w700),
+          Material(
+            color: paper,
+            borderRadius: BorderRadius.circular(99),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(99),
+              onTap: () {
+                if (widget.api.loggedIn) {
+                  setState(() => tab = 2);
+                } else {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => AuthScreen(widget.api)),
+                  );
+                }
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      widget.api.loggedIn
+                          ? Icons.face_rounded
+                          : Icons.login_rounded,
+                      size: 18,
+                      color: fiesta,
+                    ),
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 140),
+                      child: Text(
+                        widget.api.loggedIn
+                            ? '${widget.api.nickname} 님'
+                            : '로그인',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: ink,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         ],
@@ -227,59 +280,77 @@ class _HomeState extends State<HomeShell> {
         const SizedBox(height: 12),
         resumeBanner(ongoing!),
       ],
-      const SizedBox(height: 24),
-      const Text(
-        '생각은 짧게,\n승부는 즐겁게.',
-        style: TextStyle(
-          fontSize: 32,
-          height: 1.3,
-          fontWeight: FontWeight.w800,
-        ),
-      ),
+      const SizedBox(height: 20),
+      const SpeechBubble('생각은 짧게, 승부는 즐겁게!\n오늘도 모구랑 한 판 어때?', fontSize: 17),
+      const PopIn(child: Center(child: Mogu(size: 170))),
       const SizedBox(height: 8),
-      const Text(
-        '오늘도 모구랑 한 판 어때?',
-        style: TextStyle(color: muted, fontSize: 16),
-      ),
-      const Center(child: Mogu(size: 215)),
       SolidButton(
         '실시간 PVP 시작',
         icon: Icons.bolt_rounded,
         onTap: () => play('PVP'),
       ),
-      const SizedBox(height: 14),
+      const SizedBox(height: 10),
       const Center(
         child: Text(
           '5라운드 승부 · 동점이면 서든데스',
           style: TextStyle(color: muted, fontSize: 12),
         ),
       ),
-      const SectionTitle('나만의 속도로 한 판'),
-      modeTile(
-        '서바이벌',
-        '어디까지 살아남을 수 있을까?',
-        Icons.local_fire_department_outlined,
-        moveColors[1],
-        'SURVIVAL',
+      const SizedBox(height: 14),
+      OutlinedButton.icon(
+        onPressed: openFriendRoom,
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(double.infinity, 52),
+          side: const BorderSide(color: blushLine, width: 2),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+        ),
+        icon: const Icon(Icons.group_rounded),
+        label: const Text('친구랑 대결하기'),
       ),
-      const SizedBox(height: 12),
-      modeTile(
-        '연습 모드',
-        '기록 부담 없이 가볍게!',
-        Icons.sports_esports_outlined,
-        moveColors[2],
-        'PRACTICE',
+      const SectionTitle('나만의 속도로 한 판'),
+      Row(
+        children: [
+          Expanded(
+            child: modeTile(
+              '서바이벌',
+              '어디까지 살아남을까?',
+              Icons.local_fire_department_rounded,
+              moveColors[1],
+              'SURVIVAL',
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: modeTile(
+              '연습 모드',
+              '기록 부담 없이!',
+              Icons.sports_esports_rounded,
+              moveColors[2],
+              'PRACTICE',
+            ),
+          ),
+        ],
       ),
     ],
   );
+
   Widget resumeBanner(Map<String, dynamic> game) {
-    final pvp = game['mode'] == 'PVP';
+    final mode = game['mode'] as String;
+    final label = mode == 'PVP'
+        ? '진행 중인 PVP 경기가 있어요'
+        : mode == 'FRIEND'
+        ? '진행 중인 친구 대전이 있어요'
+        : '진행 중인 서바이벌이 있어요';
     return Material(
       color: const Color(0xFFFFF1EE),
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () => play(pvp ? 'PVP' : 'SURVIVAL'),
+        onTap: () =>
+            play(mode, gameId: mode == 'FRIEND' ? game['id'] as String? : null),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Row(
@@ -291,7 +362,7 @@ class _HomeState extends State<HomeShell> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      pvp ? '진행 중인 PVP 경기가 있어요' : '진행 중인 서바이벌이 있어요',
+                      label,
                       style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
                     const SizedBox(height: 4),
@@ -317,45 +388,39 @@ class _HomeState extends State<HomeShell> {
     Color color,
     String mode,
   ) => Material(
-    color: paper,
-    borderRadius: BorderRadius.circular(16),
+    color: color.withValues(alpha: .08),
+    borderRadius: BorderRadius.circular(20),
     child: InkWell(
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(20),
       onTap: () => play(mode),
       child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Row(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Container(
               width: 44,
               height: 44,
               decoration: BoxDecoration(
-                color: color.withValues(alpha: .12),
-                borderRadius: BorderRadius.circular(12),
+                color: color,
+                borderRadius: BorderRadius.circular(14),
               ),
-              child: Icon(icon, color: color),
+              child: Icon(icon, color: Colors.white),
             ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    style: const TextStyle(color: muted, fontSize: 12),
-                  ),
-                ],
-              ),
+            const SizedBox(height: 14),
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
             ),
-            const Icon(Icons.chevron_right_rounded, color: muted),
+            const SizedBox(height: 4),
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: muted, fontSize: 12),
+            ),
           ],
         ),
       ),

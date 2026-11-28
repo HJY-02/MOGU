@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mogu/design.dart';
 import 'package:mogu/game_screen.dart';
 import 'package:mogu/main.dart';
 import 'package:mogu/records_screen.dart';
@@ -66,7 +67,7 @@ void main() {
       RecordsScreen(FakeApi((_) => pvpRanking(me: me)), ranking: true),
     );
     expect(find.text('내 순위 72위'), findsOneWidget);
-    final rule = find.textContaining('10경기 이상 참여하면');
+    final rule = find.textContaining(keepWords('10경기 이상 참여하면'));
     expect(rule, findsOneWidget);
     expect(
       tester.getTopLeft(rule).dy,

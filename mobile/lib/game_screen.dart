@@ -10,7 +10,10 @@ import 'design.dart';
 class GameScreen extends StatefulWidget {
   final Api api;
   final String mode;
-  const GameScreen(this.api, this.mode, {super.key});
+
+  /// The friend match the room screen saw start. Loading it by id still shows its result if it ended meanwhile.
+  final String? gameId;
+  const GameScreen(this.api, this.mode, {this.gameId, super.key});
   @override
   State<GameScreen> createState() => _GameState();
 }
@@ -21,6 +24,7 @@ class _GameState extends State<GameScreen> {
   bool busy = false, fetching = false;
   bool matchComplete = false;
   int acknowledged = 0;
+  int? chosen;
   Timer? timer, matchTimer;
   DateTime? roundEndsAt;
   WebSocketChannel? socket;
@@ -28,6 +32,9 @@ class _GameState extends State<GameScreen> {
   final random = Random();
   List<Map<String, dynamic>> practice = [];
   bool get local => widget.mode == 'PRACTICE';
+
+  /// Two people play each other: random PVP or a friend room. Same rules and screen.
+  bool get versus => widget.mode == 'PVP' || widget.mode == 'FRIEND';
   bool get ended =>
       game != null && !['PLAYING', 'QUEUED', 'IDLE'].contains(game!['status']);
   List get history => local ? practice : game?['history'] ?? [];
@@ -41,11 +48,26 @@ class _GameState extends State<GameScreen> {
 
   Future<void> start() async {
     try {
+      // A friend match already exists when this screen opens; it is only loaded, never created here.
+      final friend = widget.mode == 'FRIEND';
+      final known = friend ? widget.gameId ?? id : null;
       final result = await widget.api.call(
-        widget.mode == 'PVP' ? '/queue' : '/survival',
-        method: 'POST',
+        known != null
+            ? '/games/$known'
+            : friend
+            ? '/games/current'
+            : widget.mode == 'PVP'
+            ? '/queue'
+            : '/survival',
+        method: friend ? 'GET' : 'POST',
       );
       if (!mounted) return;
+      // Without an id (resuming from home) only a running friend match can be found.
+      if (friend && known == null && result['status'] != 'PLAYING') {
+        showError(context, Exception('이미 끝난 대결이에요.'));
+        Navigator.pop(context);
+        return;
+      }
       applyGame(result);
     } catch (e) {
       if (mounted) {
@@ -80,10 +102,12 @@ class _GameState extends State<GameScreen> {
     final updated = Map<String, dynamic>.from(next);
     final wasPlaying =
         game?['status'] == 'PLAYING' && game?['id'] == updated['id'];
-    final showIntro =
-        widget.mode == 'PVP' && updated['status'] == 'PLAYING' && !wasPlaying;
+    final showIntro = versus && updated['status'] == 'PLAYING' && !wasPlaying;
     final remaining = updated['remainingMillis'];
+    final newRound =
+        updated['id'] != game?['id'] || updated['round'] != game?['round'];
     setState(() {
+      if (newRound) chosen = null;
       game = updated;
       id = game!['id'];
       // Count down from the server's remaining time, not its timestamp, so a wrong device clock does not matter.
@@ -161,7 +185,10 @@ class _GameState extends State<GameScreen> {
       );
       return;
     }
-    setState(() => busy = true);
+    setState(() {
+      busy = true;
+      chosen = choice;
+    });
     try {
       final next = await widget.api.call(
         '/games/$id/moves',
@@ -170,7 +197,10 @@ class _GameState extends State<GameScreen> {
       );
       if (mounted) applyGame(next);
     } catch (e) {
-      if (mounted) showError(context, e);
+      if (mounted) {
+        setState(() => chosen = null);
+        showError(context, e);
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -296,31 +326,30 @@ class _GameState extends State<GameScreen> {
               ),
             ),
             const SizedBox(height: 12),
-            Mogu(
-              size: 104,
-              mood: widget.mode == 'PVP' ? MoguMood.loss : MoguMood.draw,
-            ),
+            Mogu(size: 104, mood: versus ? MoguMood.loss : MoguMood.draw),
             Text(
-              widget.mode == 'PVP' ? '정말 경기를 나갈까?' : '이번 도전을 그만둘까?',
+              versus ? '정말 경기를 나갈까?' : '이번 도전을 그만둘까?',
               style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 8),
             Text(
-              widget.mode == 'PVP'
-                  ? '지금 나가면 이번 경기는 기권패로 기록돼요.'
-                  : '진행 중인 서바이벌 기록은 저장되지 않아요.',
+              keepWords(
+                versus
+                    ? '지금 나가면 이번 경기는 기권패로 기록돼요.'
+                    : '진행 중인 서바이벌 기록은 저장되지 않아요.',
+              ),
               textAlign: TextAlign.center,
               style: const TextStyle(color: muted),
             ),
             const SizedBox(height: 24),
             SolidButton(
-              widget.mode == 'PVP' ? '기권하고 나가기' : '나가기',
+              versus ? '기권하고 나가기' : '나가기',
               icon: Icons.exit_to_app_rounded,
               onTap: () => Navigator.pop(context, true),
             ),
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: Text(widget.mode == 'PVP' ? '계속 플레이할게요' : '계속 도전할게요'),
+              child: Text(versus ? '계속 플레이할게요' : '계속 도전할게요'),
             ),
           ],
         ),
@@ -352,39 +381,188 @@ class _GameState extends State<GameScreen> {
     super.dispose();
   }
 
-  Widget hand(String code) {
+  /// One revealed hand; the round winner is filled with its move colour.
+  Widget hand(String code, String label, bool winner) {
     final i = moveCodes.indexOf(code);
+    final color = moveColors[i];
     return Column(
       children: [
-        Icon(moveIcons[i], color: moveColors[i], size: 42),
+        Text(
+          label,
+          style: const TextStyle(
+            color: muted,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
         const SizedBox(height: 8),
-        Text(moveNames[i], style: const TextStyle(fontWeight: FontWeight.w700)),
+        PopIn(
+          key: ValueKey('$label-${history.length}'),
+          child: Container(
+            width: 84,
+            height: 84,
+            decoration: BoxDecoration(
+              color: winner ? color : color.withValues(alpha: .1),
+              shape: BoxShape.circle,
+              border: Border.all(color: color, width: 3),
+              boxShadow: winner
+                  ? [
+                      BoxShadow(
+                        color: color.withValues(alpha: .35),
+                        blurRadius: 16,
+                        offset: const Offset(0, 6),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Icon(
+              moveIcons[i],
+              size: 40,
+              color: winner ? Colors.white : color,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          moveNames[i],
+          style: TextStyle(fontWeight: FontWeight.w800, color: color),
+        ),
       ],
+    );
+  }
+
+  /// Mogu's face follows the last round, or the final outcome once the game is over.
+  MoguMood moodFor(dynamic result) {
+    if (ended) {
+      final status = game?['status'];
+      if (status == 'VOID' || status == 'LOST') return MoguMood.draw;
+      if (widget.mode == 'SURVIVAL') return MoguMood.loss;
+      return game?['won'] == true ? MoguMood.win : MoguMood.loss;
+    }
+    if (result == null) return MoguMood.neutral;
+    return result['result'] == 1
+        ? MoguMood.win
+        : result['result'] == 0
+        ? MoguMood.draw
+        : MoguMood.loss;
+  }
+
+  String headline(dynamic result, bool waiting, int score) {
+    if (waiting) return '모구랑 잠깐 기다려줘!';
+    if (ended) {
+      if (game?['status'] == 'LOST') return '경기 정보를 찾을 수 없어요';
+      if (widget.mode == 'SURVIVAL') {
+        return '${game?['survivalRounds'] ?? 0}라운드 생존 · $score점!';
+      }
+      if (game?['status'] == 'VOID') return '이번 경기는 무효예요';
+      return game?['won'] == true ? '이겼다! 잘했어.' : '아쉽다... 한 번 더?';
+    }
+    if (result != null) {
+      return result['result'] == 0
+          ? '같은 생각이었네!'
+          : result['result'] == 1
+          ? '이번 판은 내 승리!'
+          : '앗, 한 수 배웠다!';
+    }
+    if (game?['submitted'] == true) return '두근두근... 상대는 뭘 낼까?';
+    return '이번엔 뭘 낼까?';
+  }
+
+  Widget scoreboard(int wins, int draws, int losses, int score) {
+    Widget side(String label, int value, Color color) => Expanded(
+      child: Column(
+        children: [
+          Text(
+            '$value',
+            style: TextStyle(
+              fontSize: 32,
+              fontWeight: FontWeight.w900,
+              color: color,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            style: const TextStyle(
+              color: muted,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+    final board = versus
+        ? Row(
+            children: [
+              side('나', wins, fiesta),
+              Column(
+                children: [
+                  const Text(
+                    'VS',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w900,
+                      color: muted,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '무 $draws',
+                    style: const TextStyle(color: muted, fontSize: 12),
+                  ),
+                ],
+              ),
+              side('상대', losses, ink),
+            ],
+          )
+        : Row(
+            children: [
+              side('승리', wins, moveColors[1]),
+              side('무승부', draws, moveColors[2]),
+              side(
+                local ? '플레이' : '점수',
+                local ? history.length : score,
+                fiesta,
+              ),
+            ],
+          );
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: blushLine, width: 2),
+      ),
+      child: board,
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final result = history.length > acknowledged ? history.last : null;
-    final mood = result == null
-        ? MoguMood.neutral
-        : result['result'] == 1
-        ? MoguMood.win
-        : result['result'] == 0
-        ? MoguMood.draw
-        : MoguMood.loss;
-    final wins = local
+    final mood = moodFor(result);
+    final int wins = local
         ? practice.where((r) => r['result'] == 1).length
-        : game?['wins'] ?? 0;
-    final draws = local
+        : (game?['wins'] ?? 0) as int;
+    final int draws = local
         ? practice.where((r) => r['result'] == 0).length
-        : game?['draws'] ?? 0;
-    final score = local ? wins * 2 + draws : game?['score'] ?? 0;
+        : (game?['draws'] ?? 0) as int;
+    final int losses = local
+        ? practice.where((r) => r['result'] == -1).length
+        : (game?['losses'] ?? 0) as int;
+    final int score = local ? wins * 2 + draws : (game?['score'] ?? 0) as int;
     final waiting = !local && (game == null || id == null);
+    final submitted = game?['submitted'] == true;
+    final sudden = versus && (game?['round'] ?? 1) > 5;
     int? seconds;
     if (!local && roundEndsAt != null && !ended) {
       seconds = roundEndsAt!.difference(DateTime.now()).inSeconds.clamp(0, 30);
     }
+    final note = ended ? endNote() : null;
+    final line = headline(result, waiting, score);
+    // Short screens shrink Mogu so the move buttons stay visible without scrolling.
+    final compact = MediaQuery.sizeOf(context).height < 720;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
@@ -400,22 +578,19 @@ class _GameState extends State<GameScreen> {
           title: Text(
             local
                 ? '연습 모드'
-                : widget.mode == 'PVP'
+                : widget.mode == 'FRIEND'
+                ? '친구 대전'
+                : versus
                 ? '실시간 PVP'
                 : '서바이벌',
           ),
           actions: [
             if (seconds != null)
               Padding(
-                padding: const EdgeInsets.only(right: 24),
-                child: Center(
-                  child: Text(
-                    '${seconds}s',
-                    style: TextStyle(
-                      color: seconds < 10 ? fiesta : muted,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
+                padding: const EdgeInsets.only(right: 16),
+                child: CountdownRing(
+                  key: const Key('countdown'),
+                  seconds: seconds,
                 ),
               ),
           ],
@@ -424,14 +599,14 @@ class _GameState extends State<GameScreen> {
           child: matchComplete
               ? const _MatchComplete()
               : ListView(
-                  padding: const EdgeInsets.all(24),
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
                   children: [
                     if (error != null)
                       Container(
                         margin: const EdgeInsets.only(bottom: 16),
                         padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFFFF1EE),
+                          color: blush,
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Row(
@@ -459,58 +634,38 @@ class _GameState extends State<GameScreen> {
                         ),
                       ),
                     Center(
-                      child: Text(
+                      child: RoundChip(
                         waiting
-                            ? '상대를 찾고 있어요'
+                            ? '매칭 중'
                             : ended
-                            ? '이번 도전 끝!'
-                            : widget.mode == 'PVP' && (game?['round'] ?? 1) > 5
+                            ? '게임 끝!'
+                            : sudden
                             ? '서든데스'
-                            : 'ROUND ${history.length + 1}',
-                        style: const TextStyle(
-                          color: fiesta,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 15,
-                        ),
+                            // While a result is on screen, keep showing the round it belongs to.
+                            : 'ROUND ${result != null ? history.length : history.length + 1}',
+                        hot: sudden && !ended,
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    Text(
-                      waiting
-                          ? '모구랑 잠깐 기다려줘'
-                          : ended
-                          ? (game?['status'] == 'LOST'
-                                ? '경기 정보를 찾을 수 없어요'
-                                : widget.mode == 'SURVIVAL'
-                                ? '${game?['survivalRounds'] ?? 0}라운드 생존 · $score점!'
-                                : game?['status'] == 'VOID'
-                                ? '이번 경기는 무효예요'
-                                : game?['won'] == true
-                                ? '이겼다! 잘했어.'
-                                : '아쉽다... 한 번 더?')
-                          : result != null
-                          ? (result['result'] == 0
-                                ? '같은 생각이었네!'
-                                : result['result'] == 1
-                                ? '이번 판은 내 승리!'
-                                : '앗, 한 수 배웠다!')
-                          : '이번엔 뭘 낼까?',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 27,
-                        fontWeight: FontWeight.w800,
+                    SizedBox(height: compact ? 8 : 14),
+                    PopIn(
+                      key: ValueKey(line),
+                      child: SpeechBubble(line, fontSize: compact ? 19 : 22),
+                    ),
+                    PopIn(
+                      key: ValueKey(mood),
+                      child: Center(
+                        child: Mogu(size: compact ? 112 : 165, mood: mood),
                       ),
                     ),
-                    if (ended && endNote() != null)
+                    if (note != null)
                       Padding(
-                        padding: const EdgeInsets.only(top: 8),
+                        padding: const EdgeInsets.only(bottom: 16),
                         child: Text(
-                          endNote()!,
+                          keepWords(note),
                           textAlign: TextAlign.center,
-                          style: const TextStyle(color: muted),
+                          style: const TextStyle(color: muted, height: 1.5),
                         ),
                       ),
-                    Center(child: Mogu(size: 210, mood: mood)),
                     if (waiting) ...[
                       const Center(child: CircularProgressIndicator()),
                       const SizedBox(height: 20),
@@ -520,44 +675,33 @@ class _GameState extends State<GameScreen> {
                         style: TextStyle(color: muted),
                       ),
                     ] else ...[
-                      Panel(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceAround,
-                          children: [
-                            _score(widget.mode == 'PVP' ? '나' : '승리', '$wins'),
-                            _score('무승부', '$draws'),
-                            _score(
-                              local
-                                  ? '플레이'
-                                  : widget.mode == 'SURVIVAL'
-                                  ? '점수'
-                                  : '상대',
-                              local
-                                  ? '${history.length}'
-                                  : widget.mode == 'PVP'
-                                  ? '${game?['losses'] ?? 0}'
-                                  : '$score',
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 24),
+                      scoreboard(wins, draws, losses, score),
+                      SizedBox(height: compact ? 14 : 20),
                       if (result != null) ...[
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            hand(result['mine']),
-                            const Text(
-                              'VS',
-                              style: TextStyle(
-                                color: muted,
-                                fontWeight: FontWeight.bold,
+                            hand(result['mine'], '나', result['result'] == 1),
+                            const Padding(
+                              padding: EdgeInsets.only(top: 52),
+                              child: Text(
+                                'VS',
+                                style: TextStyle(
+                                  color: muted,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w900,
+                                ),
                               ),
                             ),
-                            hand(result['theirs']),
+                            hand(
+                              result['theirs'],
+                              versus ? '상대' : '모구',
+                              result['result'] == -1,
+                            ),
                           ],
                         ),
-                        const SizedBox(height: 28),
+                        const SizedBox(height: 24),
                       ],
                       if (ended)
                         Column(
@@ -574,6 +718,9 @@ class _GameState extends State<GameScreen> {
                               onPressed: exitGame,
                               style: OutlinedButton.styleFrom(
                                 minimumSize: const Size(double.infinity, 52),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
                               ),
                               child: const Text('홈으로 돌아가기'),
                             ),
@@ -582,6 +729,7 @@ class _GameState extends State<GameScreen> {
                       else if (result != null)
                         SolidButton(
                           '다음 라운드',
+                          icon: Icons.arrow_forward_rounded,
                           onTap: () =>
                               setState(() => acknowledged = history.length),
                         )
@@ -592,39 +740,23 @@ class _GameState extends State<GameScreen> {
                             (i) => Expanded(
                               child: Padding(
                                 padding: EdgeInsets.only(right: i < 2 ? 10 : 0),
-                                child: OutlinedButton(
-                                  onPressed: busy || game?['submitted'] == true
+                                child: ChunkyButton(
+                                  color: moveColors[i],
+                                  semanticLabel: moveNames[i],
+                                  selected: submitted && chosen == i,
+                                  onTap: busy || submitted
                                       ? null
                                       : () => submit(i),
-                                  style: OutlinedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 22,
-                                    ),
-                                    side: BorderSide(
-                                      color: moveColors[i].withValues(
-                                        alpha: .5,
-                                      ),
-                                    ),
-                                    backgroundColor: moveColors[i].withValues(
-                                      alpha: .06,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(16),
-                                    ),
-                                  ),
                                   child: Column(
+                                    mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(
-                                        moveIcons[i],
-                                        size: 32,
-                                        color: moveColors[i],
-                                      ),
-                                      const SizedBox(height: 12),
+                                      Icon(moveIcons[i], size: 34),
+                                      const SizedBox(height: 10),
                                       Text(
                                         moveNames[i],
-                                        style: TextStyle(
-                                          color: moveColors[i],
-                                          fontWeight: FontWeight.w800,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w900,
+                                          fontSize: 16,
                                         ),
                                       ),
                                     ],
@@ -634,9 +766,9 @@ class _GameState extends State<GameScreen> {
                             ),
                           ),
                         ),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 18),
                         Text(
-                          game?['submitted'] == true
+                          submitted
                               ? '선택 완료! 상대를 기다리고 있어요.'
                               : local
                               ? '공식 전적에 반영되지 않아요.'
@@ -652,17 +784,6 @@ class _GameState extends State<GameScreen> {
       ),
     );
   }
-
-  Widget _score(String name, String value) => Column(
-    children: [
-      Text(
-        value,
-        style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
-      ),
-      const SizedBox(height: 4),
-      Text(name, style: const TextStyle(color: muted, fontSize: 12)),
-    ],
-  );
 }
 
 class _MatchComplete extends StatelessWidget {
@@ -675,7 +796,7 @@ class _MatchComplete extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Mogu(size: 190, mood: MoguMood.win),
+          const PopIn(child: Mogu(size: 190, mood: MoguMood.win)),
           const SizedBox(height: 10),
           Container(
             width: 48,

@@ -136,9 +136,11 @@ class _RecordsState extends State<RecordsScreen> {
     final limit = data['limit'] ?? 50;
     return [
       Text(
-        pvp
-            ? '${data['minGames'] ?? 10}경기 이상 참여하면 승률 순으로 표시해요. 승률이 같으면 승리가 많은 순이에요.'
-            : '오래 살아남은 순이에요. 같은 라운드면 승리가 많은 기록, 그다음 먼저 세운 기록이 앞서요. (승리 2점 · 무승부 1점)',
+        keepWords(
+          pvp
+              ? '${data['minGames'] ?? 10}경기 이상 참여하면 승률 순으로 표시해요. 승률이 같으면 승리가 많은 순이에요.'
+              : '오래 살아남은 순이에요. 같은 라운드면 승리가 많은 기록, 그다음 먼저 세운 기록이 앞서요. (승리 2점 · 무승부 1점)',
+        ),
         style: const TextStyle(color: muted, fontSize: 12, height: 1.5),
       ),
       const SizedBox(height: 16),
@@ -183,10 +185,36 @@ class _RecordsState extends State<RecordsScreen> {
       title = '아직 순위가 없어요';
       detail = '서바이벌에 도전하면 내 최고 기록으로 순위가 생겨요.';
     }
-    return Panel(
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 14, 18, 14),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [fiesta, Color(0xFFE8604A)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: fiesta.withValues(alpha: .25),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
       child: Row(
         children: [
-          const Icon(Icons.person_pin_circle_outlined, color: fiesta),
+          Container(
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              shape: BoxShape.circle,
+            ),
+            padding: const EdgeInsets.all(4),
+            child: Mogu(
+              size: 46,
+              mood: me != null ? MoguMood.win : MoguMood.neutral,
+            ),
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -195,14 +223,15 @@ class _RecordsState extends State<RecordsScreen> {
                 Text(
                   title,
                   style: const TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 16,
+                    color: Colors.white,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 17,
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  detail,
-                  style: const TextStyle(color: muted, fontSize: 12),
+                  keepWords(detail),
+                  style: const TextStyle(color: Colors.white, fontSize: 12),
                 ),
               ],
             ),
@@ -213,25 +242,58 @@ class _RecordsState extends State<RecordsScreen> {
   }
 
   Widget rankRow(dynamic r, bool pvp) {
-    final rank = r['rank'];
+    final rank = (r['rank'] as num).toInt();
     final mine = r['mine'] == true;
+    const medals = [gold, silver, bronze];
+    final medal = rank <= 3 ? medals[rank - 1] : null;
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 8),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
       decoration: BoxDecoration(
-        color: mine ? const Color(0xFFFFF1EE) : null,
-        border: const Border(bottom: BorderSide(color: paper)),
+        color: mine ? blush : paper,
+        borderRadius: BorderRadius.circular(16),
+        border: mine
+            ? Border.all(color: fiesta.withValues(alpha: .45), width: 1.5)
+            : null,
       ),
       child: Row(
         children: [
           SizedBox(
-            width: 40,
-            child: Text(
-              '$rank',
-              style: TextStyle(
-                fontSize: 21,
-                fontWeight: FontWeight.w900,
-                color: rank == 1 ? fiesta : muted,
-              ),
+            width: 44,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: medal != null
+                  ? Container(
+                      width: 32,
+                      height: 32,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: medal,
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Color.lerp(medal, Colors.black, .3)!,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      child: Text(
+                        '$rank',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 15,
+                        ),
+                      ),
+                    )
+                  : Text(
+                      '$rank',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                        color: muted,
+                      ),
+                    ),
             ),
           ),
           Expanded(
@@ -260,7 +322,11 @@ class _RecordsState extends State<RecordsScreen> {
           const SizedBox(width: 8),
           Text(
             pvp ? '${r['rate']}%' : '${r['rounds']}R',
-            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+            style: TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w900,
+              color: medal != null ? ink : ink.withValues(alpha: .8),
+            ),
           ),
         ],
       ),
