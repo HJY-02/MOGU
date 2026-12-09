@@ -115,7 +115,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(SettingsScreen), findsOneWidget);
     expect(find.text('로그아웃'), findsOneWidget);
-    expect(find.text('문의 창구를 준비하고 있어요.'), findsOneWidget);
+    expect(find.text('mogu.support.app@gmail.com'), findsOneWidget);
   });
 
   testWidgets('home offers to resume a running survival game', (tester) async {

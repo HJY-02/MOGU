@@ -106,7 +106,7 @@ cd mobile
 
 선택 설정 (`--dart-define`):
 - `KAKAO_NATIVE_APP_KEY`: 카카오 로그인 활성화. 서버 `.env`에도 `KAKAO_APP_ID`가 필요합니다.
-- `SUPPORT_EMAIL`: 설정 화면의 문의 주소. 없으면 "문의 창구를 준비하고 있어요."로 표시합니다.
+- `SUPPORT_EMAIL`: 설정 화면의 문의 주소. 기본값은 `mogu.support.app@gmail.com`입니다.
 
 `.env` 값은 출력하거나 Git에 올리지 않습니다.
 
