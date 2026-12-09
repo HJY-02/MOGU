@@ -1,6 +1,55 @@
-# 모구 (Mogu)
+<p align="center">
+  <img src="docs/images/banner.png" alt="모구 — 문어와 함께하는 가위바위보" width="100%">
+</p>
 
-코랄색 문어 모구와 함께 가위바위보를 즐기는 Android 앱입니다. 지금 목표는 두 계정이 실제로 PVP를 하고 결과를 검증할 수 있는 **Android 데모 APK**입니다.
+<h1 align="center">모구 (Mogu)</h1>
+
+<p align="center">
+  코랄색 문어 모구와 함께 즐기는 <b>실시간 가위바위보</b> Android 앱<br>
+  매칭, 패 공개, 판정, 전적까지 서버가 책임집니다.
+</p>
+
+<p align="center">
+  <img alt="Flutter" src="https://img.shields.io/badge/Flutter-Android-02569B?logo=flutter&logoColor=white">
+  <img alt="Spring Boot" src="https://img.shields.io/badge/Spring_Boot-4.1-6DB33F?logo=springboot&logoColor=white">
+  <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white">
+  <img alt="상태" src="https://img.shields.io/badge/상태-Android_데모-DD4132">
+</p>
+
+<p align="center">
+  <img src="docs/images/mogu-win.png" alt="이긴 모구" width="120">
+  <img src="docs/images/mogu-draw.png" alt="비긴 모구" width="120">
+  <img src="docs/images/mogu-loss.png" alt="진 모구" width="120">
+</p>
+
+지금 목표는 두 계정이 실제로 PVP를 하고 결과를 검증할 수 있는 **Android 데모 APK**입니다.
+
+## 화면
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/home.png" width="220"><br><sub>홈</sub></td>
+    <td align="center"><img src="docs/images/game.png" width="220"><br><sub>실시간 PVP</sub></td>
+    <td align="center"><img src="docs/images/round-win.png" width="220"><br><sub>라운드 결과 공개</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/images/result.png" width="220"><br><sub>승리 화면</sub></td>
+    <td align="center"><img src="docs/images/friend-room.png" width="220"><br><sub>친구 대전 (6자리 방 코드)</sub></td>
+    <td align="center"><img src="docs/images/ranking.png" width="220"><br><sub>랭킹</sub></td>
+  </tr>
+</table>
+
+<sub>화면의 닉네임과 전적은 시연용 가짜 계정입니다.</sub>
+
+## 이런 게임이에요
+
+| | |
+| --- | --- |
+| ⚡ **실시간 PVP** | 두 계정이 매칭되면 바로 시작하는 5라운드 승부. 동점이면 서든데스 |
+| 👫 **친구 대전** | 6자리 방 코드를 알려 주면 친구와 바로 한 판. 랭킹에는 반영되지 않아요 |
+| 🔥 **서바이벌** | 서버 봇에게 질 때까지 어디까지 살아남을 수 있을까 |
+| 🎮 **연습 모드** | 오프라인 봇과 기록 부담 없이 연습 |
+| 🏆 **랭킹과 내 기록** | PVP 승률, 서바이벌 생존 기록, 내 전적 |
 
 ## 현재 상태
 
@@ -17,7 +66,7 @@
 
 ## 구성
 
-- `mobile/`: Flutter Android 앱. 홈, 연습, 실시간 PVP, 서바이벌, 랭킹, 내 기록, 설정, 자체/카카오 로그인.
+- `mobile/`: Flutter Android 앱. 홈, 연습, 실시간 PVP, 친구 대전, 서바이벌, 랭킹, 내 기록, 설정, 자체/카카오 로그인.
 - `backend/`: Spring Boot 4.1.1 / Java 25. JWT 인증, 서버 판정, PostgreSQL 저장, WebSocket 동기화 알림.
 - `compose.yaml`: localhost에만 노출되는 PostgreSQL 17.
 - `scripts/start-local.ps1`: DB와 서버를 한 번에 띄우는 로컬 실행 스크립트.
@@ -28,6 +77,7 @@
 - **PVP:** 두 계정이 매칭되면 시작합니다. 정규 최대 5라운드이고 3승하면 조기 종료합니다. 5라운드 뒤 동점이면 첫 비무승부까지 서든데스로 이어집니다. 상대 패는 두 사람이 모두 낸 뒤에만 공개되고, 낸 패는 바꿀 수 없습니다.
 - **제한 시간:** 라운드마다 30초입니다. 한 명만 내면 안 낸 사람이 기권패하고, 둘 다 안 내면 무효입니다. 앱 연결이 끊긴 것만으로는 바로 지지 않습니다.
 - **서바이벌:** 서버 봇에게 질 때까지 도전합니다. 지기 전까지의 승리와 무승부가 기록되며, 30초 제한도 적용됩니다. 도중에 나가면 기록하지 않습니다.
+- **친구 대전:** 방을 만들면 6자리 코드가 나오고, 친구가 코드를 입력하면 시작합니다. 방은 10분 동안 열려 있으며 결과는 랭킹과 전적에 반영되지 않습니다.
 - **연습:** 앱 안의 오프라인 봇이며 공식 기록에 남지 않습니다.
 - **랭킹:** PVP는 10경기 이상부터 승률순입니다. 서바이벌은 생존 라운드, 승리 수, 먼저 세운 기록 순입니다. 상위 50명과 함께 내 순위를 보여 줍니다.
 
