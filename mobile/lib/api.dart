@@ -30,10 +30,14 @@ class Api extends ChangeNotifier {
   final storage = const FlutterSecureStorage();
   String? token;
   String nickname = '플레이어';
+
+  /// Hides the opponent's reactions and the reaction bar; kept on this device.
+  bool emotesMuted = false;
   bool get loggedIn => token != null;
   Future<void> restore() async {
     token = await storage.read(key: 'token');
     nickname = await storage.read(key: 'nickname') ?? '플레이어';
+    emotesMuted = await storage.read(key: 'emotesMuted') == 'true';
     notifyListeners();
   }
 
@@ -91,6 +95,12 @@ class Api extends ChangeNotifier {
     await storage.write(key: 'token', value: token);
     await storage.write(key: 'nickname', value: nickname);
     notifyListeners();
+  }
+
+  Future<void> setEmotesMuted(bool muted) async {
+    emotesMuted = muted;
+    notifyListeners();
+    await storage.write(key: 'emotesMuted', value: '$muted');
   }
 
   Future<void> logout() async {

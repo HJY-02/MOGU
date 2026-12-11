@@ -15,6 +15,13 @@ class FakeApi extends Api {
     notifyListeners();
   }
 
+  /// Same as above: the choice only lives in memory during tests.
+  @override
+  Future<void> setEmotesMuted(bool muted) async {
+    emotesMuted = muted;
+    notifyListeners();
+  }
+
   @override
   Future<dynamic> call(
     String path, {
