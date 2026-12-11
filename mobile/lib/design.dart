@@ -12,6 +12,10 @@ const bronze = Color(0xFFC97B4A);
 const moveColors = [Color(0xFFE75B53), Color(0xFF43A982), Color(0xFF578BDE)];
 const moveNames = ['가위', '바위', '보'];
 const moveCodes = ['SCISSORS', 'ROCK', 'PAPER'];
+
+/// Fixed reactions (no free chat); codes match the server's list.
+const emoteCodes = ['LOL', 'WOW', 'NICE', 'OOPS', 'GG'];
+const emoteLabels = ['ㅋㅋ', '헉!', '굿!', '아차', 'GG'];
 const moveIcons = [
   Icons.content_cut_rounded,
   Icons.sports_mma_rounded,

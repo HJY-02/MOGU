@@ -25,7 +25,14 @@ class _GameState extends State<GameScreen> {
   bool matchComplete = false;
   int acknowledged = 0;
   int? chosen;
-  Timer? timer, matchTimer;
+  Timer? timer, matchTimer, emoteTimer;
+
+  /// Highest reaction already handled; null until the first state arrives, so old reactions are not replayed.
+  int? emoteSeen;
+
+  /// The reaction bubble on screen: who sent it and its code.
+  ({bool mine, String code})? shownEmote;
+  bool sendingEmote = false;
   DateTime? roundEndsAt;
   WebSocketChannel? socket;
   StreamSubscription? subscription;
@@ -106,6 +113,28 @@ class _GameState extends State<GameScreen> {
     final remaining = updated['remainingMillis'];
     final newRound =
         updated['id'] != game?['id'] || updated['round'] != game?['round'];
+    if (updated['id'] != game?['id']) emoteSeen = null;
+    final emotes = (updated['emotes'] as List? ?? [])
+        .cast<Map>()
+        .where((e) => e['seq'] is int && emoteCodes.contains(e['emote']))
+        .toList();
+    final fresh = emotes
+        .where(
+          (e) =>
+              emoteSeen != null &&
+              (e['seq'] as int) > emoteSeen! &&
+              (e['mine'] == true || !widget.api.emotesMuted),
+        )
+        .toList();
+    for (final e in emotes) {
+      if (emoteSeen == null || (e['seq'] as int) > emoteSeen!) {
+        emoteSeen = e['seq'] as int;
+      }
+    }
+    emoteSeen ??= 0;
+    if (fresh.isNotEmpty) {
+      showEmote(fresh.last['mine'] == true, fresh.last['emote']);
+    }
     setState(() {
       if (newRound) chosen = null;
       game = updated;
@@ -123,6 +152,137 @@ class _GameState extends State<GameScreen> {
         if (mounted) setState(() => matchComplete = false);
       });
     }
+  }
+
+  void showEmote(bool mine, String code) {
+    emoteTimer?.cancel();
+    setState(() => shownEmote = (mine: mine, code: code));
+    emoteTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted) setState(() => shownEmote = null);
+    });
+  }
+
+  Future<void> sendEmote(String code) async {
+    if (sendingEmote || id == null || ended) return;
+    setState(() => sendingEmote = true);
+    try {
+      final next = await widget.api.call(
+        '/games/$id/emotes',
+        method: 'POST',
+        data: {'emote': code},
+      );
+      if (mounted) applyGame(next);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => sendingEmote = false);
+    }
+  }
+
+  Future<void> toggleEmotes() async {
+    final muted = !widget.api.emotesMuted;
+    if (muted) {
+      emoteTimer?.cancel();
+      if (shownEmote?.mine == false) shownEmote = null;
+    }
+    setState(() {});
+    await widget.api.setEmotesMuted(muted);
+    if (mounted) setState(() {});
+  }
+
+  /// A reaction floating near the top: mine on the left, the opponent's on the right.
+  Widget emoteBubble(({bool mine, String code}) emote) {
+    final label = emoteLabels[emoteCodes.indexOf(emote.code)];
+    return Positioned(
+      top: 56,
+      left: emote.mine ? 20 : null,
+      right: emote.mine ? null : 20,
+      child: IgnorePointer(
+        child: PopIn(
+          key: ValueKey('emote-${emoteSeen ?? 0}'),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: emote.mine ? Colors.white : fiesta,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: fiesta, width: 2),
+              boxShadow: [
+                BoxShadow(
+                  color: fiesta.withValues(alpha: .2),
+                  blurRadius: 10,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Text(
+              '${emote.mine ? '나' : '상대'} · $label',
+              style: TextStyle(
+                color: emote.mine ? fiesta : Colors.white,
+                fontWeight: FontWeight.w900,
+                fontSize: 16,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Reaction buttons and the mute switch, shown while a two-player match runs.
+  Widget emoteBar() {
+    final off = widget.api.emotesMuted;
+    return Container(
+      margin: const EdgeInsets.only(top: 16),
+      padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+      decoration: BoxDecoration(
+        color: paper,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: off
+                ? const Padding(
+                    padding: EdgeInsets.only(left: 6),
+                    child: Text(
+                      '리액션을 껐어요.',
+                      style: TextStyle(color: muted, fontSize: 13),
+                    ),
+                  )
+                : Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (var i = 0; i < emoteCodes.length; i++)
+                        ActionChip(
+                          label: Text(
+                            emoteLabels[i],
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                          tooltip: '리액션 ${emoteLabels[i]} 보내기',
+                          visualDensity: VisualDensity.compact,
+                          backgroundColor: Colors.white,
+                          side: const BorderSide(color: blushLine),
+                          onPressed: sendingEmote
+                              ? null
+                              : () => sendEmote(emoteCodes[i]),
+                        ),
+                    ],
+                  ),
+          ),
+          IconButton(
+            tooltip: off ? '리액션 켜기' : '리액션 끄기',
+            onPressed: toggleEmotes,
+            icon: Icon(
+              off
+                  ? Icons.comments_disabled_outlined
+                  : Icons.chat_bubble_outline_rounded,
+              color: off ? muted : fiesta,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> retryConnection() async {
@@ -376,6 +536,7 @@ class _GameState extends State<GameScreen> {
   void dispose() {
     timer?.cancel();
     matchTimer?.cancel();
+    emoteTimer?.cancel();
     subscription?.cancel();
     socket?.sink.close();
     super.dispose();
@@ -598,186 +759,222 @@ class _GameState extends State<GameScreen> {
         body: SafeArea(
           child: matchComplete
               ? const _MatchComplete()
-              : ListView(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+              : Stack(
                   children: [
-                    if (error != null)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 16),
-                        padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
-                        decoration: BoxDecoration(
-                          color: blush,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(
-                              Icons.wifi_off_rounded,
-                              color: fiesta,
-                              size: 18,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                error!,
-                                style: const TextStyle(
-                                  color: fiesta,
-                                  fontSize: 12,
-                                ),
+                    Positioned.fill(
+                      child: ListView(
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+                        children: [
+                          if (error != null)
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 16),
+                              padding: const EdgeInsets.fromLTRB(
+                                16,
+                                10,
+                                10,
+                                10,
                               ),
-                            ),
-                            TextButton(
-                              onPressed: busy ? null : retryConnection,
-                              child: const Text('다시 연결'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    Center(
-                      child: RoundChip(
-                        waiting
-                            ? '매칭 중'
-                            : ended
-                            ? '게임 끝!'
-                            : sudden
-                            ? '서든데스'
-                            // While a result is on screen, keep showing the round it belongs to.
-                            : 'ROUND ${result != null ? history.length : history.length + 1}',
-                        hot: sudden && !ended,
-                      ),
-                    ),
-                    SizedBox(height: compact ? 8 : 14),
-                    PopIn(
-                      key: ValueKey(line),
-                      child: SpeechBubble(line, fontSize: compact ? 19 : 22),
-                    ),
-                    PopIn(
-                      key: ValueKey(mood),
-                      child: Center(
-                        child: Mogu(size: compact ? 112 : 165, mood: mood),
-                      ),
-                    ),
-                    if (note != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 16),
-                        child: Text(
-                          keepWords(note),
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: muted, height: 1.5),
-                        ),
-                      ),
-                    if (waiting) ...[
-                      const Center(child: CircularProgressIndicator()),
-                      const SizedBox(height: 20),
-                      const Text(
-                        '두 명이 모이면 바로 시작해요.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: muted),
-                      ),
-                    ] else ...[
-                      scoreboard(wins, draws, losses, score),
-                      SizedBox(height: compact ? 14 : 20),
-                      if (result != null) ...[
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            hand(result['mine'], '나', result['result'] == 1),
-                            const Padding(
-                              padding: EdgeInsets.only(top: 52),
-                              child: Text(
-                                'VS',
-                                style: TextStyle(
-                                  color: muted,
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w900,
-                                ),
+                              decoration: BoxDecoration(
+                                color: blush,
+                                borderRadius: BorderRadius.circular(12),
                               ),
-                            ),
-                            hand(
-                              result['theirs'],
-                              versus ? '상대' : '모구',
-                              result['result'] == -1,
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 24),
-                      ],
-                      if (ended)
-                        Column(
-                          children: [
-                            if (widget.mode == 'SURVIVAL') ...[
-                              SolidButton(
-                                '다시 도전하기',
-                                icon: Icons.replay_rounded,
-                                onTap: busy ? null : retrySurvival,
-                              ),
-                              const SizedBox(height: 12),
-                            ],
-                            OutlinedButton(
-                              onPressed: exitGame,
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(double.infinity, 52),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                              ),
-                              child: const Text('홈으로 돌아가기'),
-                            ),
-                          ],
-                        )
-                      else if (result != null)
-                        SolidButton(
-                          '다음 라운드',
-                          icon: Icons.arrow_forward_rounded,
-                          onTap: () =>
-                              setState(() => acknowledged = history.length),
-                        )
-                      else ...[
-                        Row(
-                          children: List.generate(
-                            3,
-                            (i) => Expanded(
-                              child: Padding(
-                                padding: EdgeInsets.only(right: i < 2 ? 10 : 0),
-                                child: ChunkyButton(
-                                  color: moveColors[i],
-                                  semanticLabel: moveNames[i],
-                                  selected: submitted && chosen == i,
-                                  onTap: busy || submitted
-                                      ? null
-                                      : () => submit(i),
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(moveIcons[i], size: 34),
-                                      const SizedBox(height: 10),
-                                      Text(
-                                        moveNames[i],
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w900,
-                                          fontSize: 16,
-                                        ),
-                                      ),
-                                    ],
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.wifi_off_rounded,
+                                    color: fiesta,
+                                    size: 18,
                                   ),
-                                ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      error!,
+                                      style: const TextStyle(
+                                        color: fiesta,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: busy ? null : retryConnection,
+                                    child: const Text('다시 연결'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          Center(
+                            child: RoundChip(
+                              waiting
+                                  ? '매칭 중'
+                                  : ended
+                                  ? '게임 끝!'
+                                  : sudden
+                                  ? '서든데스'
+                                  // While a result is on screen, keep showing the round it belongs to.
+                                  : 'ROUND ${result != null ? history.length : history.length + 1}',
+                              hot: sudden && !ended,
+                            ),
+                          ),
+                          SizedBox(height: compact ? 8 : 14),
+                          PopIn(
+                            key: ValueKey(line),
+                            child: SpeechBubble(
+                              line,
+                              fontSize: compact ? 19 : 22,
+                            ),
+                          ),
+                          PopIn(
+                            key: ValueKey(mood),
+                            child: Center(
+                              child: Mogu(
+                                size: compact ? 112 : 165,
+                                mood: mood,
                               ),
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 18),
-                        Text(
-                          submitted
-                              ? '선택 완료! 상대를 기다리고 있어요.'
-                              : local
-                              ? '공식 전적에 반영되지 않아요.'
-                              : '선택한 패는 바꿀 수 없어요.',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: muted, fontSize: 13),
-                        ),
-                      ],
-                    ],
+                          if (note != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 16),
+                              child: Text(
+                                keepWords(note),
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: muted,
+                                  height: 1.5,
+                                ),
+                              ),
+                            ),
+                          if (waiting) ...[
+                            const Center(child: CircularProgressIndicator()),
+                            const SizedBox(height: 20),
+                            const Text(
+                              '두 명이 모이면 바로 시작해요.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: muted),
+                            ),
+                          ] else ...[
+                            scoreboard(wins, draws, losses, score),
+                            SizedBox(height: compact ? 14 : 20),
+                            if (result != null) ...[
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceEvenly,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  hand(
+                                    result['mine'],
+                                    '나',
+                                    result['result'] == 1,
+                                  ),
+                                  const Padding(
+                                    padding: EdgeInsets.only(top: 52),
+                                    child: Text(
+                                      'VS',
+                                      style: TextStyle(
+                                        color: muted,
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ),
+                                  hand(
+                                    result['theirs'],
+                                    versus ? '상대' : '모구',
+                                    result['result'] == -1,
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 24),
+                            ],
+                            if (ended)
+                              Column(
+                                children: [
+                                  if (widget.mode == 'SURVIVAL') ...[
+                                    SolidButton(
+                                      '다시 도전하기',
+                                      icon: Icons.replay_rounded,
+                                      onTap: busy ? null : retrySurvival,
+                                    ),
+                                    const SizedBox(height: 12),
+                                  ],
+                                  OutlinedButton(
+                                    onPressed: exitGame,
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(
+                                        double.infinity,
+                                        52,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(16),
+                                      ),
+                                    ),
+                                    child: const Text('홈으로 돌아가기'),
+                                  ),
+                                ],
+                              )
+                            else if (result != null)
+                              SolidButton(
+                                '다음 라운드',
+                                icon: Icons.arrow_forward_rounded,
+                                onTap: () => setState(
+                                  () => acknowledged = history.length,
+                                ),
+                              )
+                            else ...[
+                              Row(
+                                children: List.generate(
+                                  3,
+                                  (i) => Expanded(
+                                    child: Padding(
+                                      padding: EdgeInsets.only(
+                                        right: i < 2 ? 10 : 0,
+                                      ),
+                                      child: ChunkyButton(
+                                        color: moveColors[i],
+                                        semanticLabel: moveNames[i],
+                                        selected: submitted && chosen == i,
+                                        onTap: busy || submitted
+                                            ? null
+                                            : () => submit(i),
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(moveIcons[i], size: 34),
+                                            const SizedBox(height: 10),
+                                            Text(
+                                              moveNames[i],
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w900,
+                                                fontSize: 16,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 18),
+                              Text(
+                                submitted
+                                    ? '선택 완료! 상대를 기다리고 있어요.'
+                                    : local
+                                    ? '공식 전적에 반영되지 않아요.'
+                                    : '선택한 패는 바꿀 수 없어요.',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: muted,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ],
+                            if (versus && !ended) emoteBar(),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (shownEmote != null) emoteBubble(shownEmote!),
                   ],
                 ),
         ),
