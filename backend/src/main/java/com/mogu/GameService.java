@@ -35,11 +35,16 @@ public class GameService {
  }
  private final Map<String,Room> rooms=new HashMap<>(); private final Map<String,String> hosting=new HashMap<>(); // code -> room, host -> code
  private final Map<String,Deque<Instant>> wrongCodes=new HashMap<>();
+ /** Fixed reactions only, no free chat (docs/DECISIONS.md). The app maps each to its label. */
+ public enum Emote { LOL, WOW, NICE, OOPS, GG }
+ /** A player may send this many reactions per window; the match keeps only the latest few. */
+ static final int EMOTE_BURST=3; static final Duration EMOTE_WINDOW=Duration.ofSeconds(10); static final int EMOTES_KEPT=10;
+ private final Map<String,Deque<Instant>> emoteTimes=new HashMap<>();
  /** Player -> friend match their app has not opened by id yet. If the match ends before that (a lost reply, a friend who leaves at once), its result is still handed over. */
  private final Map<String,String> unseen=new HashMap<>();
  static final class Match {
   String id=UUID.randomUUID().toString(),mode,a,b,status="PLAYING",winner="",reason="";
-  int wa,wb,draws; Instant deadline,endedAt;
+  int wa,wb,draws,emoteSeq; Instant deadline,endedAt; final Deque<Map<String,Object>> emotes=new ArrayDeque<>();
   Map<String,Rules.Move> pending=new HashMap<>(); List<Map<String,Object>> rounds=new ArrayList<>();
   Match(String mode,String a,String b){this.mode=mode;this.a=a;this.b=b;}
   /** Two people play each other (random PVP or a friend room); survival plays the bot. */
@@ -119,6 +124,18 @@ public class GameService {
  public synchronized Map<String,Object> leave(String user,String id){
   // A round whose limit already passed is settled by the timeout rule first, so leaving cannot turn a void game into a forfeit.
   sweep();var m=owned(user,id);unseen.remove(user,id);if(m.status.equals("PLAYING"))finish(m,m.a.equals(user)?m.b:m.a,m.versus()?"FINISHED":"ABANDONED","LEFT");return snapshot(m,user);}
+ /** Sends a reaction to the opponent of a running two-player match. */
+ public synchronized Map<String,Object> emote(String user,String id,Emote emote){
+  sweep();var m=owned(user,id);
+  if(!m.versus())throw bad("리액션은 사람과 하는 대결에서만 보낼 수 있어요.");
+  if(!m.status.equals("PLAYING"))throw bad("끝난 경기에는 리액션을 보낼 수 없어요.");
+  var times=emoteTimes.computeIfAbsent(user,k->new ArrayDeque<>());
+  if(times.size()>=EMOTE_BURST)throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"리액션을 너무 빨리 보냈어요. 잠시 후 다시 보내주세요.");
+  times.add(now());
+  m.emotes.addLast(Map.of("seq",++m.emoteSeq,"from",user,"emote",emote.name()));
+  while(m.emotes.size()>EMOTES_KEPT)m.emotes.pollFirst();
+  return snapshot(m,user);
+ }
  private Match owned(String user,String id){
   var m=games.get(id);
   if(m==null||(!m.a.equals(user)&&!m.b.equals(user)))throw new ResponseStatusException(HttpStatus.NOT_FOUND,"경기를 찾을 수 없어요. 서버가 다시 시작되었거나 오래전에 끝난 경기예요.");
@@ -127,8 +144,10 @@ public class GameService {
  private Map<String,Object> snapshot(Match m,String user){
   boolean first=m.a.equals(user);List<Map<String,Object>> history=new ArrayList<>();
   for(var r:m.rounds)history.add(Map.of("number",r.get("number"),"mine",r.get(first?"a":"b"),"theirs",r.get(first?"b":"a"),"result",((int)r.get("result"))*(first?1:-1)));
+  List<Map<String,Object>> emotes=new ArrayList<>(); // sender ids stay on the server
+  for(var e:m.emotes)emotes.add(Map.of("seq",e.get("seq"),"mine",e.get("from").equals(user),"emote",e.get("emote")));
   long remaining=m.status.equals("PLAYING")?Math.max(0,Duration.between(now(),m.deadline).toMillis()):0;
-  return Map.ofEntries(Map.entry("id",m.id),Map.entry("status",m.status),Map.entry("mode",m.mode),Map.entry("wins",first?m.wa:m.wb),Map.entry("losses",first?m.wb:m.wa),Map.entry("draws",m.draws),Map.entry("score",(first?m.wa:m.wb)*2+m.draws),Map.entry("round",m.rounds.size()+1),Map.entry("submitted",m.pending.containsKey(user)),Map.entry("history",history),Map.entry("won",m.winner.equals(user)),Map.entry("deadline",m.deadline.toString()),Map.entry("remainingMillis",remaining),Map.entry("endReason",m.reason),Map.entry("survivalRounds",m.wa+m.draws));
+  return Map.ofEntries(Map.entry("id",m.id),Map.entry("status",m.status),Map.entry("mode",m.mode),Map.entry("wins",first?m.wa:m.wb),Map.entry("losses",first?m.wb:m.wa),Map.entry("draws",m.draws),Map.entry("score",(first?m.wa:m.wb)*2+m.draws),Map.entry("round",m.rounds.size()+1),Map.entry("submitted",m.pending.containsKey(user)),Map.entry("history",history),Map.entry("won",m.winner.equals(user)),Map.entry("deadline",m.deadline.toString()),Map.entry("remainingMillis",remaining),Map.entry("endReason",m.reason),Map.entry("survivalRounds",m.wa+m.draws),Map.entry("emotes",emotes));
  }
  /** Runs even when no app is polling, so timeouts are recorded and memory stays bounded. */
  @Scheduled(fixedDelay=1000) public synchronized void scheduledSweep(){sweep();}
@@ -145,6 +164,8 @@ public class GameService {
   for(var room:new ArrayList<>(rooms.values()))if(room.created.plus(ROOM_LIFETIME).isBefore(now))closeRoom(room.host);
   for(var times:wrongCodes.values())while(!times.isEmpty()&&times.peekFirst().plus(WRONG_CODE_WINDOW).isBefore(now))times.pollFirst();
   wrongCodes.values().removeIf(Deque::isEmpty);
+  for(var times:emoteTimes.values())while(!times.isEmpty()&&times.peekFirst().plus(EMOTE_WINDOW).isBefore(now))times.pollFirst();
+  emoteTimes.values().removeIf(Deque::isEmpty);
  }
  private void finish(Match m,String winner,String status,String reason){
   if(!status.equals("VOID")&&!status.equals("ABANDONED"))tx.executeWithoutResult(t->{save(m,m.a,winner);if(m.versus())save(m,m.b,winner);});

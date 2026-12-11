@@ -475,6 +475,50 @@ class PvpFlowTest {
   assertThat((String)read(call(e,get("/api/games/current")),"$.status")).isEqualTo("IDLE");
  }
 
+ @Test void reactionsReachTheOpponentWithoutRevealingWhoSentThem()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  String sent=call(a,emote(id,"LOL"));
+  assertThat((List<?>)read(sent,"$.emotes")).hasSize(1);
+  assertThat((Boolean)read(sent,"$.emotes[0].mine")).isTrue();
+  String seen=call(b,get("/api/games/"+id));
+  assertThat((String)read(seen,"$.emotes[0].emote")).isEqualTo("LOL");
+  assertThat((Boolean)read(seen,"$.emotes[0].mine")).isFalse();
+  assertThat((Integer)read(seen,"$.emotes[0].seq")).isEqualTo(1);
+  assertThat(seen).doesNotContain(a.id());
+  call(b,emote(id,"GG"));
+  assertThat((Integer)read(call(a,get("/api/games/"+id)),"$.emotes[1].seq")).isEqualTo(2);
+  var h=register();var g=register();String friend=friendMatch(h,g); // friend matches have reactions too
+  assertThat((String)read(call(g,emote(friend,"WOW")),"$.emotes[0].emote")).isEqualTo("WOW");
+  leaveAndForget(a,id);leaveAndForget(h,friend);
+ }
+
+ @Test void reactionsAreRateLimitedAndOnlyTheLatestAreKept()throws Exception{
+  var a=register();var b=register();String id=match(a,b);
+  for(int i=0;i<GameService.EMOTE_BURST;i++)call(a,emote(id,"NICE"));
+  assertRejected(a,emote(id,"NICE"),429,"너무 빨리");
+  call(b,emote(id,"OOPS")); // the limit is per player
+  clock.advance(GameService.EMOTE_WINDOW.plusSeconds(1));
+  call(a,emote(id,"NICE"));
+  for(int burst=0;burst<3;burst++){for(int i=0;i<GameService.EMOTE_BURST;i++)call(b,emote(id,"GG"));clock.advance(GameService.EMOTE_WINDOW.plusSeconds(1));move(a,id,1+burst,"ROCK");move(b,id,1+burst,"ROCK");}
+  String view=call(a,get("/api/games/"+id));
+  assertThat((List<?>)read(view,"$.emotes")).hasSize(GameService.EMOTES_KEPT);
+  assertThat((Integer)read(view,"$.emotes[9].seq")).isEqualTo(GameService.EMOTE_BURST*4+2);
+  leaveAndForget(a,id);
+ }
+
+ @Test void reactionsNeedARunningMatchAgainstAPersonAndAKnownReaction()throws Exception{
+  var a=register();var b=register();var outsider=register();String id=match(a,b);
+  assertRejected(a,post("/api/games/"+id+"/emotes").contentType(MediaType.APPLICATION_JSON).content("{}"),400,"보낼 수 없는");
+  assertThat(mvc.perform(auth(a,post("/api/games/"+id+"/emotes").contentType(MediaType.APPLICATION_JSON).content("{\"emote\":\"HELLO\"}"))).andReturn().getResponse().getStatus()).isEqualTo(400);
+  assertRejected(outsider,emote(id,"LOL"),404,"경기를 찾을 수 없어요");
+  leaveAndForget(a,id);
+  assertRejected(b,emote(id,"GG"),409,"끝난 경기");
+  var solo=register();String run=read(call(solo,post("/api/survival")),"$.id");
+  assertRejected(solo,emote(run,"LOL"),409,"사람과 하는 대결");
+  leaveAndForget(solo,run);
+ }
+
+ MockHttpServletRequestBuilder emote(String id,String emote){return post("/api/games/"+id+"/emotes").contentType(MediaType.APPLICATION_JSON).content("{\"emote\":\""+emote+"\"}");}
  MockHttpServletRequestBuilder joinRoom(String code){return post("/api/rooms/join").contentType(MediaType.APPLICATION_JSON).content("{\"code\":\""+code+"\"}");}
  String friendMatch(Player host,Player guest)throws Exception{String code=read(call(host,post("/api/rooms")),"$.code");return read(call(guest,joinRoom(code)),"$.id");}
  void assertRejected(Player p,MockHttpServletRequestBuilder request,int status,String message)throws Exception{
