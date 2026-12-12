@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mogu/api.dart';
+import 'package:mogu/design.dart';
 import 'package:mogu/game_screen.dart';
 
 import 'fake_api.dart';
@@ -71,6 +72,12 @@ Future<void> open(
   await tester.pump(const Duration(seconds: 3)); // past the match intro
 }
 
+/// A reaction bubble on one side of Mogu; the bar's buttons use the same words.
+Finder bubble(bool mine, String label) => find.descendant(
+  of: find.byKey(Key(mine ? 'emote-mine' : 'emote-theirs')),
+  matching: find.text(label),
+);
+
 Future<void> unmount(WidgetTester tester) async {
   await tester.pumpWidget(const SizedBox());
   await tester.pump(const Duration(seconds: 3));
@@ -86,9 +93,11 @@ void main() {
     await tester.pump();
     expect(api.sent.single.$1, '/games/g1/emotes');
     expect(api.sent.single.$2, {'emote': 'LOL'});
-    expect(find.text('나 · ㅋㅋ'), findsOneWidget);
+    expect(bubble(true, 'ㅋㅋ'), findsOneWidget);
+    expect(bubble(true, '나'), findsOneWidget);
     await tester.pump(const Duration(seconds: 3));
-    expect(find.text('나 · ㅋㅋ'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(bubble(true, 'ㅋㅋ'), findsNothing);
     await unmount(tester);
   });
 
@@ -104,7 +113,7 @@ void main() {
         ),
       );
       await open(tester, api, 'FRIEND');
-      expect(find.text('상대 · GG'), findsNothing);
+      expect(bubble(false, 'GG'), findsNothing);
       api.state = game(
         mode: 'FRIEND',
         emotes: [
@@ -114,10 +123,35 @@ void main() {
       );
       await tester.pump(const Duration(seconds: 1)); // next poll
       await tester.pump();
-      expect(find.text('상대 · 헉!'), findsOneWidget);
+      expect(bubble(false, '헉!'), findsOneWidget);
       await unmount(tester);
     },
   );
+
+  testWidgets('both reactions show at once, one on each side of Mogu', (
+    tester,
+  ) async {
+    final api = EmoteApi(game());
+    await open(tester, api, 'PVP');
+    api.state = game(
+      emotes: [
+        {'seq': 1, 'mine': true, 'emote': 'NICE'},
+        {'seq': 2, 'mine': false, 'emote': 'OOPS'},
+      ],
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(milliseconds: 200));
+    final mogu = tester.getRect(find.byType(Mogu));
+    expect(
+      tester.getRect(bubble(true, '굿!')).right,
+      lessThanOrEqualTo(mogu.left),
+    );
+    expect(
+      tester.getRect(bubble(false, '아차')).left,
+      greaterThanOrEqualTo(mogu.right),
+    );
+    await unmount(tester);
+  });
 
   testWidgets('muting hides the bar and the opponent, and is remembered', (
     tester,
@@ -127,7 +161,7 @@ void main() {
     await tester.tap(find.byTooltip('리액션 끄기'));
     await tester.pump();
     expect(api.emotesMuted, isTrue);
-    expect(find.text('리액션을 껐어요.'), findsOneWidget);
+    expect(find.text('리액션 꺼짐'), findsOneWidget);
     expect(find.text('ㅋㅋ'), findsNothing);
     api.state = game(
       emotes: [
@@ -136,13 +170,13 @@ void main() {
     );
     await tester.pump(const Duration(seconds: 1));
     await tester.pump();
-    expect(find.text('상대 · ㅋㅋ'), findsNothing);
+    expect(bubble(false, 'ㅋㅋ'), findsNothing);
     await tester.tap(find.byTooltip('리액션 켜기'));
     await tester.pump();
     expect(api.emotesMuted, isFalse);
     expect(find.text('ㅋㅋ'), findsOneWidget);
     expect(
-      find.text('상대 · ㅋㅋ'),
+      bubble(false, 'ㅋㅋ'),
       findsNothing,
     ); // what arrived while muted stays hidden
     await unmount(tester);
@@ -151,18 +185,25 @@ void main() {
   testWidgets('a muted player starts with the bar off', (tester) async {
     final api = EmoteApi(game())..emotesMuted = true;
     await open(tester, api, 'PVP');
-    expect(find.text('리액션을 껐어요.'), findsOneWidget);
+    expect(find.text('리액션 꺼짐'), findsOneWidget);
+    expect(find.text('켜기'), findsOneWidget);
     await unmount(tester);
   });
 
-  testWidgets('sending too fast shows the server reason', (tester) async {
+  testWidgets('sending too fast rests the reactions for a moment', (
+    tester,
+  ) async {
     final api = EmoteApi(game())
       ..failure = const ApiException(429, '리액션을 너무 빨리 보냈어요. 잠시 후 다시 보내주세요.');
     await open(tester, api, 'PVP');
     await tester.tap(find.text('GG'));
     await tester.pump();
-    expect(find.textContaining('너무 빨리'), findsOneWidget);
-    expect(find.text('나 · GG'), findsNothing);
+    expect(find.text('잠깐 쉬었다 보내요'), findsOneWidget);
+    expect(find.text('GG'), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.byTooltip('리액션 끄기'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('GG'), findsOneWidget);
     await unmount(tester);
   });
 
@@ -177,11 +218,23 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('the reaction bar fits a 320x568 screen', (tester) async {
+  testWidgets('a 320x568 screen shows the moves and reactions together', (
+    tester,
+  ) async {
     await open(tester, EmoteApi(game()), 'PVP', size: const Size(320, 568));
     expect(tester.takeException(), isNull);
-    await tester.scrollUntilVisible(find.text('GG'), 100);
-    expect(find.text('GG'), findsOneWidget);
+    // No scrolling: the last line of the game sits above the pinned bar.
+    final bar = tester.getRect(find.byTooltip('리액션 끄기'));
+    expect(
+      tester.getRect(find.text('선택한 패는 바꿀 수 없어요.')).bottom,
+      lessThanOrEqualTo(bar.top),
+    );
+    expect(bar.bottom, lessThanOrEqualTo(568));
+    for (final label in emoteLabels) {
+      final size = tester.getSize(find.byTooltip('리액션 $label 보내기'));
+      expect(size.width, greaterThanOrEqualTo(44));
+      expect(size.height, greaterThanOrEqualTo(44));
+    }
     await unmount(tester);
   });
 }
