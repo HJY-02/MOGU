@@ -237,4 +237,30 @@ void main() {
     }
     await unmount(tester);
   });
+
+  // 360x640 with the system bars taken out, and the smallest supported size.
+  for (final size in const [Size(320, 568), Size(360, 568)]) {
+    for (final status in const ['PLAYING', 'FINISHED']) {
+      testWidgets('a revealed round fits $size without scrolling ($status)', (
+        tester,
+      ) async {
+        final state = game(status: status)
+          ..['history'] = [
+            {'mine': 'ROCK', 'theirs': 'SCISSORS', 'result': 1},
+          ];
+        await open(tester, EmoteApi(state), 'PVP', size: size);
+        expect(tester.takeException(), isNull);
+        expect(find.byType(Scrollable), findsNothing);
+        final last = find.text(status == 'PLAYING' ? '다음 라운드' : '홈으로 돌아가기');
+        expect(tester.getRect(last).bottom, lessThanOrEqualTo(size.height));
+        if (status == 'PLAYING') {
+          expect(
+            tester.getRect(last).bottom,
+            lessThanOrEqualTo(tester.getRect(find.byTooltip('리액션 끄기')).top),
+          );
+        }
+        await unmount(tester);
+      });
+    }
+  }
 }
