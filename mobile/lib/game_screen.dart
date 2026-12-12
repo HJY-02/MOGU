@@ -34,6 +34,9 @@ class _GameState extends State<GameScreen> {
   ({String code, int seq})? mineEmote, theirEmote;
   bool sendingEmote = false;
 
+  /// Counts requests that change the game, so a poll answered across one is dropped as possibly older.
+  int changes = 0;
+
   /// Set for a moment after the server refuses a reaction for coming too fast.
   bool resting = false;
   DateTime? roundEndsAt;
@@ -117,6 +120,28 @@ class _GameState extends State<GameScreen> {
     final newRound =
         updated['id'] != game?['id'] || updated['round'] != game?['round'];
     if (updated['id'] != game?['id']) emoteSeen = null;
+    applyEmotes(updated);
+    setState(() {
+      if (newRound) chosen = null;
+      game = updated;
+      id = game!['id'];
+      // Count down from the server's remaining time, not its timestamp, so a wrong device clock does not matter.
+      roundEndsAt = remaining is num && updated['status'] == 'PLAYING'
+          ? DateTime.now().add(Duration(milliseconds: remaining.toInt()))
+          : null;
+      error = null;
+      if (showIntro) matchComplete = true;
+    });
+    if (showIntro) {
+      matchTimer?.cancel();
+      matchTimer = Timer(const Duration(seconds: 2), () {
+        if (mounted) setState(() => matchComplete = false);
+      });
+    }
+  }
+
+  /// Shows reactions that are new since the last state.
+  void applyEmotes(Map<String, dynamic> updated) {
     final emotes = (updated['emotes'] as List? ?? [])
         .cast<Map>()
         .where((e) => e['seq'] is int && emoteCodes.contains(e['emote']))
@@ -140,23 +165,6 @@ class _GameState extends State<GameScreen> {
       if (latest != null) {
         showEmote(mine, latest['emote'], latest['seq'] as int);
       }
-    }
-    setState(() {
-      if (newRound) chosen = null;
-      game = updated;
-      id = game!['id'];
-      // Count down from the server's remaining time, not its timestamp, so a wrong device clock does not matter.
-      roundEndsAt = remaining is num && updated['status'] == 'PLAYING'
-          ? DateTime.now().add(Duration(milliseconds: remaining.toInt()))
-          : null;
-      error = null;
-      if (showIntro) matchComplete = true;
-    });
-    if (showIntro) {
-      matchTimer?.cancel();
-      matchTimer = Timer(const Duration(seconds: 2), () {
-        if (mounted) setState(() => matchComplete = false);
-      });
     }
   }
 
@@ -191,7 +199,10 @@ class _GameState extends State<GameScreen> {
         method: 'POST',
         data: {'emote': code},
       );
-      if (mounted) applyGame(next);
+      // Only the reactions are taken: a move answered meanwhile may be newer than this snapshot.
+      if (mounted && next['id'] == game?['id']) {
+        applyEmotes(Map<String, dynamic>.from(next));
+      }
     } catch (e) {
       if (!mounted) return;
       if (e is ApiException && e.status == 429) {
@@ -357,11 +368,12 @@ class _GameState extends State<GameScreen> {
   Future<void> refresh() async {
     if (fetching || ended) return;
     fetching = true;
+    final before = changes;
     try {
       final next = await widget.api.call(
         id == null ? '/games/current' : '/games/$id',
       );
-      if (mounted) {
+      if (mounted && before == changes) {
         applyGame(next);
       }
     } catch (e) {
@@ -401,12 +413,14 @@ class _GameState extends State<GameScreen> {
       busy = true;
       chosen = choice;
     });
+    changes++;
     try {
       final next = await widget.api.call(
         '/games/$id/moves',
         method: 'POST',
         data: {'round': game!['round'], 'move': moveCodes[choice]},
       );
+      changes++;
       if (mounted) applyGame(next);
     } catch (e) {
       if (mounted) {
@@ -574,6 +588,7 @@ class _GameState extends State<GameScreen> {
     setState(() => busy = true);
     try {
       final next = await widget.api.call('/survival', method: 'POST');
+      changes++;
       if (!mounted) return;
       acknowledged = 0;
       applyGame(next);

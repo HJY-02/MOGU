@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -35,6 +37,9 @@ class EmoteApi extends FakeApi {
   Map<String, dynamic> state;
   Object? failure;
   bool saveFails = false;
+
+  /// While set, that kind of request is answered only once it completes, with the state from when it was sent.
+  Completer<void>? emoteGate, pollGate;
   EmoteApi(this.state) : super((_) => null);
 
   @override
@@ -60,7 +65,25 @@ class EmoteApi extends FakeApi {
       });
       state = {...state, 'emotes': emotes};
     }
-    return state;
+    if (method == 'POST' && path.endsWith('/moves')) {
+      state = {
+        ...state,
+        'round': 2,
+        'wins': 1,
+        'history': [
+          {'mine': 'ROCK', 'theirs': 'SCISSORS', 'result': 1},
+        ],
+      };
+      return state;
+    }
+    final answer = state;
+    final gate = method == 'GET'
+        ? pollGate
+        : path.endsWith('/emotes')
+        ? emoteGate
+        : null;
+    if (gate != null) await gate.future;
+    return answer;
   }
 }
 
@@ -214,6 +237,39 @@ void main() {
     final last = Api();
     await last.restore();
     expect(last.emotesMuted, isFalse);
+  });
+
+  testWidgets('a late reaction reply does not undo a move made meanwhile', (
+    tester,
+  ) async {
+    final api = EmoteApi(game());
+    await open(tester, api, 'PVP');
+    api.emoteGate = Completer();
+    await tester.tap(find.text('GG'));
+    await tester.tap(find.text('바위'));
+    await tester.pump();
+    expect(find.text('다음 라운드'), findsOneWidget);
+    api.emoteGate!.complete();
+    await tester.pump();
+    expect(find.text('다음 라운드'), findsOneWidget);
+    expect(bubble(true, 'GG'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('a late poll does not undo a move made meanwhile', (
+    tester,
+  ) async {
+    final api = EmoteApi(game());
+    await open(tester, api, 'PVP');
+    final gate = api.pollGate = Completer();
+    await tester.pump(const Duration(seconds: 1)); // a poll is now waiting
+    api.pollGate = null;
+    await tester.tap(find.text('바위'));
+    await tester.pump();
+    gate.complete();
+    await tester.pump();
+    expect(find.text('다음 라운드'), findsOneWidget);
+    await unmount(tester);
   });
 
   testWidgets('a muted player starts with the bar off', (tester) async {
