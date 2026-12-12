@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mogu/api.dart';
 import 'package:mogu/design.dart';
@@ -33,7 +34,14 @@ class EmoteApi extends FakeApi {
   final List<(String, Object?)> sent = [];
   Map<String, dynamic> state;
   Object? failure;
+  bool saveFails = false;
   EmoteApi(this.state) : super((_) => null);
+
+  @override
+  Future<void> setEmotesMuted(bool muted) async {
+    await super.setEmotesMuted(muted);
+    if (saveFails) throw Exception('storage unavailable');
+  }
 
   @override
   Future<dynamic> call(
@@ -180,6 +188,32 @@ void main() {
       findsNothing,
     ); // what arrived while muted stays hidden
     await unmount(tester);
+  });
+
+  testWidgets('a mute choice that cannot be saved still applies and says so', (
+    tester,
+  ) async {
+    final api = EmoteApi(game())..saveFails = true;
+    await open(tester, api, 'PVP');
+    await tester.tap(find.byTooltip('리액션 끄기'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('리액션 꺼짐'), findsOneWidget);
+    expect(find.textContaining('저장하지 못했어요'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  test('the mute choice is written to the device and restored', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    FlutterSecureStorage.setMockInitialValues({});
+    await Api().setEmotesMuted(true);
+    final next = Api();
+    await next.restore();
+    expect(next.emotesMuted, isTrue);
+    await next.setEmotesMuted(false);
+    final last = Api();
+    await last.restore();
+    expect(last.emotesMuted, isFalse);
   });
 
   testWidgets('a muted player starts with the bar off', (tester) async {
