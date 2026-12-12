@@ -240,7 +240,12 @@ class _GameState extends State<GameScreen> {
 
   /// One side of Mogu kept free for reactions, so a bubble never covers the character or moves the layout.
   Widget emoteSlot(bool mine, double height) {
-    final emote = mine ? mineEmote : theirEmote;
+    // A finished match shows none, however the reaction arrived.
+    final emote = ended
+        ? null
+        : mine
+        ? mineEmote
+        : theirEmote;
     final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     return Expanded(
       child: SizedBox(
