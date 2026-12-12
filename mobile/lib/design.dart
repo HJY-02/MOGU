@@ -16,6 +16,9 @@ const moveCodes = ['SCISSORS', 'ROCK', 'PAPER'];
 /// Fixed reactions (no free chat); codes match the server's list.
 const emoteCodes = ['LOL', 'WOW', 'NICE', 'OOPS', 'GG'];
 const emoteLabels = ['ㅋㅋ', '헉!', '굿!', '아차', 'GG'];
+
+/// Game bodies shorter than this use the tight layout.
+const compactGameHeight = 640.0;
 const moveIcons = [
   Icons.content_cut_rounded,
   Icons.sports_mma_rounded,
@@ -174,14 +177,20 @@ class PopIn extends StatelessWidget {
 class SpeechBubble extends StatelessWidget {
   final String text;
   final double fontSize;
-  const SpeechBubble(this.text, {super.key, this.fontSize = 20});
+  final bool dense;
+  const SpeechBubble(
+    this.text, {
+    super.key,
+    this.fontSize = 20,
+    this.dense = false,
+  });
   @override
   Widget build(BuildContext context) => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
       Container(
         width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        padding: EdgeInsets.symmetric(horizontal: 18, vertical: dense ? 8 : 14),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(22),
@@ -317,6 +326,7 @@ class ChunkyButton extends StatefulWidget {
   final VoidCallback? onTap;
   final bool selected;
   final String semanticLabel;
+  final double verticalPadding;
   const ChunkyButton({
     super.key,
     required this.child,
@@ -324,6 +334,7 @@ class ChunkyButton extends StatefulWidget {
     required this.semanticLabel,
     this.onTap,
     this.selected = false,
+    this.verticalPadding = 20,
   });
   @override
   State<ChunkyButton> createState() => _ChunkyState();
@@ -360,7 +371,7 @@ class _ChunkyState extends State<ChunkyButton> {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 90),
             transform: Matrix4.translationValues(0, sunk ? 4 : 0, 0),
-            padding: const EdgeInsets.symmetric(vertical: 20),
+            padding: EdgeInsets.symmetric(vertical: widget.verticalPadding),
             decoration: BoxDecoration(
               color: face,
               borderRadius: BorderRadius.circular(20),
@@ -388,4 +399,163 @@ class _ChunkyState extends State<ChunkyButton> {
       ),
     );
   }
+}
+
+/// A reaction beside Mogu with its sender above: mine is outlined, the opponent's is filled.
+class EmoteBubble extends StatelessWidget {
+  final String text;
+  final bool mine;
+  const EmoteBubble(this.text, {super.key, required this.mine});
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+    child: Semantics(
+      liveRegion: true,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            mine ? '나' : '상대',
+            style: const TextStyle(
+              color: muted,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Container(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 34),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: mine ? Colors.white : fiesta,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: fiesta, width: 1.5),
+              boxShadow: const [
+                BoxShadow(color: blushLine, offset: Offset(0, 2)),
+              ],
+            ),
+            child: Text(
+              text,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: mine ? fiesta : Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// One borderless slot of the reaction bar; tints and dips while pressed.
+class EmoteKey extends StatefulWidget {
+  final Widget child;
+  final String tooltip;
+  final VoidCallback? onTap;
+  const EmoteKey({
+    super.key,
+    required this.child,
+    required this.tooltip,
+    this.onTap,
+  });
+  @override
+  State<EmoteKey> createState() => _EmoteKeyState();
+}
+
+class _EmoteKeyState extends State<EmoteKey> {
+  bool down = false;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: widget.tooltip,
+    child: AnimatedScale(
+      scale: down ? .96 : 1,
+      duration: const Duration(milliseconds: 80),
+      child: Material(
+        color: down ? blush : Colors.transparent,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: widget.onTap,
+          onHighlightChanged: (value) => setState(() => down = value),
+          child: SizedBox(
+            height: 48,
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: DefaultTextStyle.merge(
+                  style: TextStyle(
+                    color: down ? fiesta : ink,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  child: widget.child,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// A smiling speech bubble, struck through when reactions are off, so it does not read as a chat button.
+class ReactionIcon extends StatelessWidget {
+  final bool off;
+  const ReactionIcon({super.key, required this.off});
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: const Size(24, 24), painter: _ReactionPainter(off));
+}
+
+class _ReactionPainter extends CustomPainter {
+  final bool off;
+  const _ReactionPainter(this.off);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final color = off ? muted : fiesta;
+    final line = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final bubble = Path.combine(
+      PathOperation.union,
+      Path()..addOval(const Rect.fromLTWH(2, 2, 20, 18)),
+      Path()
+        ..moveTo(5, 15)
+        ..lineTo(3.5, 21.5)
+        ..lineTo(10, 19)
+        ..close(),
+    );
+    canvas.drawPath(bubble, line);
+    final dot = Paint()..color = color;
+    canvas.drawCircle(const Offset(9, 9), 1.4, dot);
+    canvas.drawCircle(const Offset(15, 9), 1.4, dot);
+    canvas.drawArc(
+      const Rect.fromLTWH(8, 8, 8, 7),
+      .25 * 3.14159,
+      .5 * 3.14159,
+      false,
+      line,
+    );
+    if (off) {
+      canvas.drawLine(
+        const Offset(3, 3),
+        const Offset(21, 21),
+        Paint()
+          ..color = paper
+          ..strokeWidth = 5,
+      );
+      canvas.drawLine(const Offset(3, 3), const Offset(21, 21), line);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ReactionPainter oldDelegate) => oldDelegate.off != off;
 }
