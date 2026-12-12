@@ -272,6 +272,28 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('a finished match shows no reaction, even a late one', (
+    tester,
+  ) async {
+    final api = EmoteApi(game());
+    await open(tester, api, 'PVP');
+    api.emoteGate = Completer();
+    await tester.tap(find.text('GG'));
+    api.state = game(
+      status: 'FINISHED',
+      emotes: [
+        {'seq': 2, 'mine': false, 'emote': 'WOW'},
+      ],
+    );
+    await tester.pump(const Duration(seconds: 1)); // the poll sees the end
+    api.emoteGate!.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(bubble(true, 'GG'), findsNothing);
+    expect(bubble(false, '헉!'), findsNothing);
+    await unmount(tester);
+  });
+
   testWidgets('a muted player starts with the bar off', (tester) async {
     final api = EmoteApi(game())..emotesMuted = true;
     await open(tester, api, 'PVP');
