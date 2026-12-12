@@ -590,7 +590,7 @@ class _GameState extends State<GameScreen> {
   }
 
   /// One revealed hand; the round winner is filled with its move colour.
-  Widget hand(String code, String label, bool winner) {
+  Widget hand(String code, String label, bool winner, {bool tight = false}) {
     final i = moveCodes.indexOf(code);
     final color = moveColors[i];
     return Column(
@@ -603,12 +603,12 @@ class _GameState extends State<GameScreen> {
             fontWeight: FontWeight.w700,
           ),
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: tight ? 4 : 8),
         PopIn(
           key: ValueKey('$label-${history.length}'),
           child: Container(
-            width: 84,
-            height: 84,
+            width: tight ? 56 : 84,
+            height: tight ? 56 : 84,
             decoration: BoxDecoration(
               color: winner ? color : color.withValues(alpha: .1),
               shape: BoxShape.circle,
@@ -625,12 +625,12 @@ class _GameState extends State<GameScreen> {
             ),
             child: Icon(
               moveIcons[i],
-              size: 40,
+              size: tight ? 28 : 40,
               color: winner ? Colors.white : color,
             ),
           ),
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: tight ? 4 : 8),
         Text(
           moveNames[i],
           style: TextStyle(fontWeight: FontWeight.w800, color: color),
@@ -814,10 +814,13 @@ class _GameState extends State<GameScreen> {
               ? const _MatchComplete()
               : LayoutBuilder(
                   builder: (context, box) {
-                    // Very short bodies tighten the whole game so it fits above the pinned reaction bar.
-                    final tight = box.maxHeight < compactGameHeight;
+                    // Short bodies tighten the game; revealed hands and endings need the room sooner.
+                    final crowded = result != null || ended;
+                    final tight =
+                        box.maxHeight <
+                        (crowded ? crowdedGameHeight : compactGameHeight);
                     final moguSize = tight
-                        ? 104.0
+                        ? (crowded ? 72.0 : 104.0)
                         : compact
                         ? 112.0
                         : 165.0;
@@ -826,259 +829,288 @@ class _GameState extends State<GameScreen> {
                     return Column(
                       children: [
                         Expanded(
-                          child: ListView(
-                            padding: EdgeInsets.fromLTRB(
-                              side,
-                              tight ? 4 : 8,
-                              side,
-                              bar ? 8 : 24,
-                            ),
-                            children: [
-                              if (error != null)
-                                Container(
-                                  margin: const EdgeInsets.only(bottom: 16),
-                                  padding: const EdgeInsets.fromLTRB(
-                                    16,
-                                    10,
-                                    10,
-                                    10,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: blush,
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      const Icon(
-                                        Icons.wifi_off_rounded,
-                                        color: fiesta,
-                                        size: 18,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Text(
-                                          error!,
-                                          style: const TextStyle(
-                                            color: fiesta,
-                                            fontSize: 12,
+                          // The whole game stays on one screen: whatever still does not fit shrinks instead of scrolling.
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.topCenter,
+                            child: SizedBox(
+                              width: box.maxWidth,
+                              child: Padding(
+                                padding: EdgeInsets.fromLTRB(
+                                  side,
+                                  tight ? 4 : 8,
+                                  side,
+                                  bar ? 8 : 16,
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (error != null)
+                                      Container(
+                                        margin: const EdgeInsets.only(
+                                          bottom: 16,
+                                        ),
+                                        padding: const EdgeInsets.fromLTRB(
+                                          16,
+                                          10,
+                                          10,
+                                          10,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: blush,
+                                          borderRadius: BorderRadius.circular(
+                                            12,
                                           ),
                                         ),
-                                      ),
-                                      TextButton(
-                                        onPressed: busy
-                                            ? null
-                                            : retryConnection,
-                                        child: const Text('다시 연결'),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              Center(
-                                child: RoundChip(
-                                  waiting
-                                      ? '매칭 중'
-                                      : ended
-                                      ? '게임 끝!'
-                                      : sudden
-                                      ? '서든데스'
-                                      // While a result is on screen, keep showing the round it belongs to.
-                                      : 'ROUND ${result != null ? history.length : history.length + 1}',
-                                  hot: sudden && !ended,
-                                ),
-                              ),
-                              SizedBox(
-                                height: tight
-                                    ? 6
-                                    : compact
-                                    ? 8
-                                    : 14,
-                              ),
-                              PopIn(
-                                key: ValueKey(line),
-                                child: SpeechBubble(
-                                  line,
-                                  fontSize: tight
-                                      ? 17
-                                      : compact
-                                      ? 19
-                                      : 22,
-                                  dense: tight,
-                                ),
-                              ),
-                              Row(
-                                children: [
-                                  emoteSlot(true, moguSize),
-                                  const SizedBox(width: 8),
-                                  PopIn(
-                                    key: ValueKey(mood),
-                                    child: Mogu(size: moguSize, mood: mood),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  emoteSlot(false, moguSize),
-                                ],
-                              ),
-                              if (note != null)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 16),
-                                  child: Text(
-                                    keepWords(note),
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: muted,
-                                      height: 1.5,
-                                    ),
-                                  ),
-                                ),
-                              if (waiting) ...[
-                                const Center(
-                                  child: CircularProgressIndicator(),
-                                ),
-                                const SizedBox(height: 20),
-                                const Text(
-                                  '두 명이 모이면 바로 시작해요.',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(color: muted),
-                                ),
-                              ] else ...[
-                                scoreboard(
-                                  wins,
-                                  draws,
-                                  losses,
-                                  score,
-                                  tight: tight,
-                                ),
-                                SizedBox(
-                                  height: tight
-                                      ? 10
-                                      : compact
-                                      ? 14
-                                      : 20,
-                                ),
-                                if (result != null) ...[
-                                  Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceEvenly,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      hand(
-                                        result['mine'],
-                                        '나',
-                                        result['result'] == 1,
-                                      ),
-                                      const Padding(
-                                        padding: EdgeInsets.only(top: 52),
-                                        child: Text(
-                                          'VS',
-                                          style: TextStyle(
-                                            color: muted,
-                                            fontSize: 18,
-                                            fontWeight: FontWeight.w900,
-                                          ),
-                                        ),
-                                      ),
-                                      hand(
-                                        result['theirs'],
-                                        versus ? '상대' : '모구',
-                                        result['result'] == -1,
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 24),
-                                ],
-                                if (ended)
-                                  Column(
-                                    children: [
-                                      if (widget.mode == 'SURVIVAL') ...[
-                                        SolidButton(
-                                          '다시 도전하기',
-                                          icon: Icons.replay_rounded,
-                                          onTap: busy ? null : retrySurvival,
-                                        ),
-                                        const SizedBox(height: 12),
-                                      ],
-                                      OutlinedButton(
-                                        onPressed: exitGame,
-                                        style: OutlinedButton.styleFrom(
-                                          minimumSize: const Size(
-                                            double.infinity,
-                                            52,
-                                          ),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(
-                                              16,
+                                        child: Row(
+                                          children: [
+                                            const Icon(
+                                              Icons.wifi_off_rounded,
+                                              color: fiesta,
+                                              size: 18,
                                             ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Text(
+                                                error!,
+                                                style: const TextStyle(
+                                                  color: fiesta,
+                                                  fontSize: 12,
+                                                ),
+                                              ),
+                                            ),
+                                            TextButton(
+                                              onPressed: busy
+                                                  ? null
+                                                  : retryConnection,
+                                              child: const Text('다시 연결'),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    Center(
+                                      child: RoundChip(
+                                        waiting
+                                            ? '매칭 중'
+                                            : ended
+                                            ? '게임 끝!'
+                                            : sudden
+                                            ? '서든데스'
+                                            // While a result is on screen, keep showing the round it belongs to.
+                                            : 'ROUND ${result != null ? history.length : history.length + 1}',
+                                        hot: sudden && !ended,
+                                      ),
+                                    ),
+                                    SizedBox(
+                                      height: tight
+                                          ? 6
+                                          : compact
+                                          ? 8
+                                          : 14,
+                                    ),
+                                    PopIn(
+                                      key: ValueKey(line),
+                                      child: SpeechBubble(
+                                        line,
+                                        fontSize: tight
+                                            ? 17
+                                            : compact
+                                            ? 19
+                                            : 22,
+                                        dense: tight,
+                                      ),
+                                    ),
+                                    Row(
+                                      children: [
+                                        emoteSlot(true, moguSize),
+                                        const SizedBox(width: 8),
+                                        PopIn(
+                                          key: ValueKey(mood),
+                                          child: Mogu(
+                                            size: moguSize,
+                                            mood: mood,
                                           ),
                                         ),
-                                        child: const Text('홈으로 돌아가기'),
-                                      ),
-                                    ],
-                                  )
-                                else if (result != null)
-                                  SolidButton(
-                                    '다음 라운드',
-                                    icon: Icons.arrow_forward_rounded,
-                                    onTap: () => setState(
-                                      () => acknowledged = history.length,
+                                        const SizedBox(width: 8),
+                                        emoteSlot(false, moguSize),
+                                      ],
                                     ),
-                                  )
-                                else ...[
-                                  Row(
-                                    children: List.generate(
-                                      3,
-                                      (i) => Expanded(
-                                        child: Padding(
-                                          padding: EdgeInsets.only(
-                                            right: i < 2 ? 10 : 0,
+                                    if (note != null)
+                                      Padding(
+                                        padding: EdgeInsets.only(
+                                          bottom: tight ? 8 : 16,
+                                        ),
+                                        child: Text(
+                                          keepWords(note),
+                                          textAlign: TextAlign.center,
+                                          style: const TextStyle(
+                                            color: muted,
+                                            height: 1.5,
                                           ),
-                                          child: ChunkyButton(
-                                            color: moveColors[i],
-                                            verticalPadding: tight ? 12 : 20,
-                                            semanticLabel: moveNames[i],
-                                            selected: submitted && chosen == i,
-                                            onTap: busy || submitted
-                                                ? null
-                                                : () => submit(i),
-                                            child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Icon(
-                                                  moveIcons[i],
-                                                  size: tight ? 28 : 34,
+                                        ),
+                                      ),
+                                    if (waiting) ...[
+                                      const Center(
+                                        child: CircularProgressIndicator(),
+                                      ),
+                                      const SizedBox(height: 20),
+                                      const Text(
+                                        '두 명이 모이면 바로 시작해요.',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(color: muted),
+                                      ),
+                                    ] else ...[
+                                      scoreboard(
+                                        wins,
+                                        draws,
+                                        losses,
+                                        score,
+                                        tight: tight,
+                                      ),
+                                      SizedBox(
+                                        height: tight
+                                            ? 10
+                                            : compact
+                                            ? 14
+                                            : 20,
+                                      ),
+                                      if (result != null) ...[
+                                        Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.spaceEvenly,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            hand(
+                                              result['mine'],
+                                              '나',
+                                              result['result'] == 1,
+                                            ),
+                                            Padding(
+                                              padding: EdgeInsets.only(
+                                                top: tight ? 36 : 52,
+                                              ),
+                                              child: const Text(
+                                                'VS',
+                                                style: TextStyle(
+                                                  color: muted,
+                                                  fontSize: 18,
+                                                  fontWeight: FontWeight.w900,
                                                 ),
-                                                SizedBox(
-                                                  height: tight ? 6 : 10,
+                                              ),
+                                            ),
+                                            hand(
+                                              result['theirs'],
+                                              versus ? '상대' : '모구',
+                                              result['result'] == -1,
+                                              tight: tight,
+                                            ),
+                                          ],
+                                        ),
+                                        SizedBox(height: tight ? 8 : 24),
+                                      ],
+                                      if (ended)
+                                        Column(
+                                          children: [
+                                            if (widget.mode == 'SURVIVAL') ...[
+                                              SolidButton(
+                                                '다시 도전하기',
+                                                icon: Icons.replay_rounded,
+                                                onTap: busy
+                                                    ? null
+                                                    : retrySurvival,
+                                              ),
+                                              const SizedBox(height: 12),
+                                            ],
+                                            OutlinedButton(
+                                              onPressed: exitGame,
+                                              style: OutlinedButton.styleFrom(
+                                                minimumSize: const Size(
+                                                  double.infinity,
+                                                  52,
                                                 ),
-                                                Text(
-                                                  moveNames[i],
-                                                  style: const TextStyle(
-                                                    fontWeight: FontWeight.w900,
-                                                    fontSize: 16,
+                                                shape: RoundedRectangleBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(16),
+                                                ),
+                                              ),
+                                              child: const Text('홈으로 돌아가기'),
+                                            ),
+                                          ],
+                                        )
+                                      else if (result != null)
+                                        SolidButton(
+                                          '다음 라운드',
+                                          icon: Icons.arrow_forward_rounded,
+                                          onTap: () => setState(
+                                            () => acknowledged = history.length,
+                                          ),
+                                        )
+                                      else ...[
+                                        Row(
+                                          children: List.generate(
+                                            3,
+                                            (i) => Expanded(
+                                              child: Padding(
+                                                padding: EdgeInsets.only(
+                                                  right: i < 2 ? 10 : 0,
+                                                ),
+                                                child: ChunkyButton(
+                                                  color: moveColors[i],
+                                                  verticalPadding: tight
+                                                      ? 12
+                                                      : 20,
+                                                  semanticLabel: moveNames[i],
+                                                  selected:
+                                                      submitted && chosen == i,
+                                                  onTap: busy || submitted
+                                                      ? null
+                                                      : () => submit(i),
+                                                  child: Column(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      Icon(
+                                                        moveIcons[i],
+                                                        size: tight ? 28 : 34,
+                                                      ),
+                                                      SizedBox(
+                                                        height: tight ? 6 : 10,
+                                                      ),
+                                                      Text(
+                                                        moveNames[i],
+                                                        style: const TextStyle(
+                                                          fontWeight:
+                                                              FontWeight.w900,
+                                                          fontSize: 16,
+                                                        ),
+                                                      ),
+                                                    ],
                                                   ),
                                                 ),
-                                              ],
+                                              ),
                                             ),
                                           ),
                                         ),
-                                      ),
-                                    ),
-                                  ),
-                                  SizedBox(height: tight ? 10 : 18),
-                                  Text(
-                                    submitted
-                                        ? '선택 완료! 상대를 기다리고 있어요.'
-                                        : local
-                                        ? '공식 전적에 반영되지 않아요.'
-                                        : '선택한 패는 바꿀 수 없어요.',
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: muted,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ],
+                                        SizedBox(height: tight ? 10 : 18),
+                                        Text(
+                                          submitted
+                                              ? '선택 완료! 상대를 기다리고 있어요.'
+                                              : local
+                                              ? '공식 전적에 반영되지 않아요.'
+                                              : '선택한 패는 바꿀 수 없어요.',
+                                          textAlign: TextAlign.center,
+                                          style: const TextStyle(
+                                            color: muted,
+                                            fontSize: 13,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                         if (bar)

@@ -19,6 +19,9 @@ const emoteLabels = ['ㅋㅋ', '헉!', '굿!', '아차', 'GG'];
 
 /// Game bodies shorter than this use the tight layout.
 const compactGameHeight = 640.0;
+
+/// The same for bodies showing revealed hands or an ending, which are taller.
+const crowdedGameHeight = 780.0;
 const moveIcons = [
   Icons.content_cut_rounded,
   Icons.sports_mma_rounded,
