@@ -251,6 +251,11 @@ void main() {
         await open(tester, EmoteApi(state), 'PVP', size: size);
         expect(tester.takeException(), isNull);
         expect(find.byType(Scrollable), findsNothing);
+        // Both revealed hands are drawn at the same size.
+        expect(
+          tester.getSize(find.byIcon(Icons.sports_mma_rounded)),
+          tester.getSize(find.byIcon(Icons.content_cut_rounded)),
+        );
         final last = find.text(status == 'PLAYING' ? '다음 라운드' : '홈으로 돌아가기');
         expect(tester.getRect(last).bottom, lessThanOrEqualTo(size.height));
         if (status == 'PLAYING') {

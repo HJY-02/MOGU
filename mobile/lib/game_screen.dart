@@ -985,6 +985,7 @@ class _GameState extends State<GameScreen> {
                                               result['mine'],
                                               '나',
                                               result['result'] == 1,
+                                              tight: tight,
                                             ),
                                             Padding(
                                               padding: EdgeInsets.only(
