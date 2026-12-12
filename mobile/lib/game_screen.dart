@@ -216,7 +216,14 @@ class _GameState extends State<GameScreen> {
       theirEmote = null;
     }
     setState(() {});
-    await widget.api.setEmotesMuted(muted);
+    try {
+      await widget.api.setEmotesMuted(muted);
+    } catch (_) {
+      // The choice still holds until the app closes; only remembering it failed.
+      if (mounted) {
+        showError(context, '이 기기에 저장하지 못했어요. 앱을 다시 켜면 원래대로 돌아갈 수 있어요.');
+      }
+    }
     if (mounted) setState(() {});
   }
 
