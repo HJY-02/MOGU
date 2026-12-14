@@ -21,9 +21,8 @@ class AuthLimits {
  static final Duration LOGIN_WINDOW=Duration.ofMinutes(5), REGISTER_WINDOW=Duration.ofHours(1);
  static final int TRACKED_KEYS=10_000;
  private final Clock clock; private final int perAccount,perAddress,signUps; private final String addressHeader;
- private final Map<String,Deque<Instant>> attempts=new LinkedHashMap<>(16,0.75f,true){
-  @Override protected boolean removeEldestEntry(Map.Entry<String,Deque<Instant>> eldest){return size()>TRACKED_KEYS;}
- };
+ // Kept apart so that filling one table cannot stop the other.
+ private final Map<String,Deque<Instant>> signIns=new HashMap<>(),registrations=new HashMap<>();
 
  AuthLimits(Clock clock,@Value("${mogu.limit.login-per-account}") int perAccount,@Value("${mogu.limit.login-per-ip}") int perAddress,
    @Value("${mogu.limit.register-per-ip}") int signUps,@Value("${mogu.limit.client-ip-header}") String addressHeader){
@@ -33,25 +32,46 @@ class AuthLimits {
  /** Counts a sign-in attempt and returns what to run once it succeeds. Pass a null email when there is no account name to guess. */
  synchronized Runnable signIn(HttpServletRequest request,String email){
   var address=address(request);
-  var fromAddress=open("login "+address,LOGIN_WINDOW,perAddress);
   var account=email==null?null:"account "+address+" "+email;
-  var forAccount=account==null?null:open(account,LOGIN_WINDOW,perAccount);
+  var keys=account==null?new String[]{address}:new String[]{address,account};
+  check(signIns,address,LOGIN_WINDOW,perAddress);
+  if(account!=null)check(signIns,account,LOGIN_WINDOW,perAccount);
   var now=clock.instant();
-  fromAddress.add(now);
-  if(forAccount!=null)forAccount.add(now);
-  return ()->{synchronized(this){fromAddress.remove(now);if(account!=null)attempts.remove(account);}};
+  record(signIns,LOGIN_WINDOW,now,keys);
+  return ()->{synchronized(this){
+   signIns.computeIfPresent(address,(key,times)->{times.remove(now);return times.isEmpty()?null:times;});
+   if(account!=null)signIns.remove(account);
+  }};
  }
 
  synchronized void signUp(HttpServletRequest request){
-  open("register "+address(request),REGISTER_WINDOW,signUps).add(clock.instant());
+  var address=address(request);
+  check(registrations,address,REGISTER_WINDOW,signUps);
+  record(registrations,REGISTER_WINDOW,clock.instant(),address);
  }
 
- private Deque<Instant> open(String key,Duration window,int limit){
-  var times=attempts.computeIfAbsent(key,k->new ArrayDeque<>());
+ private void check(Map<String,Deque<Instant>> table,String key,Duration window,int limit){
+  var times=table.get(key);
+  if(times==null)return;
   var since=clock.instant().minus(window);
   while(!times.isEmpty()&&!times.peekFirst().isAfter(since))times.pollFirst();
-  if(times.size()>=limit)throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"시도가 너무 많아요. 잠시 후 다시 해주세요.");
-  return times;
+  if(times.size()>=limit)throw tooMany();
+ }
+
+ /** A full table refuses new keys once expired ones are gone; dropping a live count would lift that limit early. */
+ private void record(Map<String,Deque<Instant>> table,Duration window,Instant now,String... keys){
+  var added=Arrays.stream(keys).filter(key->!table.containsKey(key)).count();
+  if(table.size()+added>TRACKED_KEYS){
+   var since=now.minus(window);
+   table.values().removeIf(times->times.isEmpty()||!times.peekLast().isAfter(since));
+   added=Arrays.stream(keys).filter(key->!table.containsKey(key)).count();
+   if(table.size()+added>TRACKED_KEYS)throw tooMany();
+  }
+  for(var key:keys)table.computeIfAbsent(key,k->new ArrayDeque<>()).add(now);
+ }
+
+ private static ResponseStatusException tooMany(){
+  return new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"시도가 너무 많아요. 잠시 후 다시 해주세요.");
  }
 
  /** The caller's address. The configured header is believed only when the request arrives from a proxy on this machine. */

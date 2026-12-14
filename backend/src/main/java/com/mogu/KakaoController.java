@@ -23,8 +23,14 @@ public class KakaoController {
   catch(Exception e){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"카카오 인증을 확인할 수 없어요.");}
   if(info==null||!(info.get("app_id") instanceof Number app)||app.longValue()!=appId||!(info.get("id") instanceof Number kakao))throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"카카오 앱 정보가 일치하지 않아요.");
   succeeded.run();
-  db.update("INSERT INTO players(id,nickname,kakao_id) VALUES(?,?,?) ON CONFLICT(kakao_id) DO NOTHING",UUID.randomUUID(),"모구친구",kakao.longValue());
-  var player=db.queryForMap("SELECT id,nickname FROM players WHERE kakao_id=?",kakao.longValue());
+  return join(kakao.longValue(),request);
+ }
+
+ /** Signs in the player behind a verified Kakao identity, creating one on the first visit. */
+ Object join(long kakaoId,HttpServletRequest request){
+  if(db.queryForList("SELECT 1 FROM players WHERE kakao_id=?",kakaoId).isEmpty())limits.signUp(request);
+  db.update("INSERT INTO players(id,nickname,kakao_id) VALUES(?,?,?) ON CONFLICT(kakao_id) DO NOTHING",UUID.randomUUID(),"모구친구",kakaoId);
+  var player=db.queryForMap("SELECT id,nickname FROM players WHERE kakao_id=?",kakaoId);
   return auth.token(player.get("id").toString(),player.get("nickname").toString());
  }
 }

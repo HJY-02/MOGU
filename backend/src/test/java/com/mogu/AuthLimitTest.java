@@ -1,6 +1,7 @@
 package com.mogu;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import java.nio.charset.StandardCharsets;
@@ -15,6 +16,8 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -26,7 +29,7 @@ class AuthLimitTest {
   @Bean @Primary PvpFlowTest.MutableClock limitClock(){return new PvpFlowTest.MutableClock();}
  }
 
- @Autowired MockMvc mvc; @Autowired PvpFlowTest.MutableClock clock;
+ @Autowired MockMvc mvc; @Autowired PvpFlowTest.MutableClock clock; @Autowired KakaoController kakaoController;
 
  @BeforeEach void forgetEarlierAttempts(){clock.advance(Duration.ofHours(2));}
 
@@ -80,7 +83,20 @@ class AuthLimitTest {
   assertThat(registerFrom("203.0.113.7","10.0.5.99",email()).getResponse().getStatus()).isEqualTo(429);
  }
 
- static String email(){return "limit-"+UUID.randomUUID()+"@example.test";}
+ @Test void newKakaoAccountsCountAsSignUpsButReturningOnesDoNot(){
+  long first=System.nanoTime();
+  for(int i=0;i<3;i++)kakaoController.join(first+i,from("10.0.6.1"));
+  assertThatThrownBy(()->kakaoController.join(first+3,from("10.0.6.1"))).isInstanceOf(ResponseStatusException.class);
+  for(int i=0;i<5;i++)kakaoController.join(first,from("10.0.6.1"));
+ }
+
+ private static MockHttpServletRequest from(String address){
+  var request=new MockHttpServletRequest();
+  request.setRemoteAddr(address);
+  return request;
+ }
+
+ static String email(){return"limit-"+UUID.randomUUID()+"@example.test";}
  /** A request forwarded by the proxy on this machine, which reports the caller in the header. */
  private MvcResult register(String caller,String email)throws Exception{return registerFrom("127.0.0.1",caller,email);}
  private MvcResult registerFrom(String remote,String header,String email)throws Exception{
