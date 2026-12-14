@@ -49,14 +49,24 @@ class AuthLimitTest {
   assertThat(login("10.0.1.3",email,"password1").getResponse().getStatus()).isEqualTo(200);
  }
 
- @Test void successfulSignInsDoNotCountAndClearEarlierMistakes()throws Exception{
+ @Test void successfulSignInsDoNotCountButEarlierMistakesStay()throws Exception{
   var email=email();register("10.0.2.1",email);
   for(int i=0;i<8;i++)assertThat(login("10.0.2.3",email,"password1").getResponse().getStatus()).isEqualTo(200);
-  // Without the clearing, the second pair of mistakes would pass the per-account limit of 3.
-  for(int round=0;round<2;round++){
-   for(int i=0;i<2;i++)assertThat(login("10.0.2.2",email,"wrongpass").getResponse().getStatus()).isEqualTo(401);
-   assertThat(login("10.0.2.2",email,"password1").getResponse().getStatus()).isEqualTo(200);
-  }
+  for(int i=0;i<2;i++)assertThat(login("10.0.2.2",email,"wrongpass").getResponse().getStatus()).isEqualTo(401);
+  assertThat(login("10.0.2.2",email,"password1").getResponse().getStatus()).isEqualTo(200);
+  assertThat(login("10.0.2.2",email,"wrongpass").getResponse().getStatus()).isEqualTo(401);
+  assertThat(login("10.0.2.2",email,"password1").getResponse().getStatus()).isEqualTo(429);
+ }
+
+ @Test void aSuccessGivesBackOnlyItsOwnAttemptWhileOthersAreStillBeingChecked(){
+  var limits=new AuthLimits(clock,3,30,10,"");
+  var request=from("10.0.7.1");
+  var succeeding=limits.signIn(request,"owner@example.test");
+  limits.signIn(request,"owner@example.test");
+  limits.signIn(request,"owner@example.test");
+  succeeding.run();
+  limits.signIn(request,"owner@example.test");
+  assertThatThrownBy(()->limits.signIn(request,"owner@example.test")).isInstanceOf(ResponseStatusException.class);
  }
 
  @Test void oneAddressGuessingManyAccountsIsRefused()throws Exception{

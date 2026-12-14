@@ -38,9 +38,9 @@ class AuthLimits {
   if(account!=null)check(signIns,account,LOGIN_WINDOW,perAccount);
   var now=clock.instant();
   record(signIns,LOGIN_WINDOW,now,keys);
+  // Only this attempt is taken back: other attempts on the same key may still be waiting for their password check.
   return ()->{synchronized(this){
-   signIns.computeIfPresent(address,(key,times)->{times.remove(now);return times.isEmpty()?null:times;});
-   if(account!=null)signIns.remove(account);
+   for(var key:keys)signIns.computeIfPresent(key,(k,times)->{times.remove(now);return times.isEmpty()?null:times;});
   }};
  }
 
