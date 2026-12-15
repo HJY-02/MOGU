@@ -27,7 +27,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 /** Two real accounts play through the HTTP API against PostgreSQL; time is controlled by a test clock. */
-@SpringBootTest
+@SpringBootTest(properties="mogu.limit.register-per-ip=10000") // every test signs up from the same address
 @AutoConfigureMockMvc
 class PvpFlowTest {
  @TestConfiguration static class Clocks {
